@@ -44,9 +44,10 @@ def test_fragmented_sheet_is_flagged(sheets):
     assert res.integrity[0].reasons
 
 
-def test_scanned_sheet_is_routed_not_read(sheets):
+def test_scanned_sheet_is_flagged_raster(sheets):
+    """Classification only; reading scans by OCR is covered in test_ocr.py."""
     d, _ = sheets
-    res = extract_pdf(d / "s.pdf")
+    res = extract_pdf(d / "s.pdf", ocr=False)
     assert res.integrity[0].status == Status.RASTER.value
     assert res.tags == []
 

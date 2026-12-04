@@ -17,6 +17,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+ocr = [
+    "rapidocr_onnxruntime==1.2.3",   # Apache-2.0; PaddleOCR PP-OCRv3 models, onnxruntime (MIT)
+]
 dev = [
     "pytest",                # MIT
     "reportlab",             # BSD, used only to generate test sheets

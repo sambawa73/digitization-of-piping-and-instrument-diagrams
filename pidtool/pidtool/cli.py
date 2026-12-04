@@ -23,11 +23,11 @@ from .normalize import TagParser
 from . import score as sc
 
 
-def _extract(path: Path, parser: TagParser) -> ExtractionResult:
+def _extract(path: Path, parser: TagParser, ocr: bool = True) -> ExtractionResult:
     suffix = path.suffix.lower()
     if suffix == ".pdf":
         from .extract.pdf_vector import extract_pdf
-        return extract_pdf(path, parser)
+        return extract_pdf(path, parser, ocr=ocr)
     if suffix == ".dxf":
         from .extract.dxf import extract_dxf
         return extract_dxf(path, parser)
@@ -38,14 +38,14 @@ def cmd_check(a) -> int:
     parser = TagParser(Conventions.load(a.conventions))
     print("document,sheet,status,reasons")
     for p in a.files:
-        for s in _extract(Path(p), parser).integrity:
+        for s in _extract(Path(p), parser, ocr=False).integrity:
             print(f'{s.document},{s.sheet},{s.status},"{"; ".join(s.reasons)}"')
     return 0
 
 
 def cmd_extract(a) -> int:
     parser = TagParser(Conventions.load(a.conventions))
-    res = _extract(Path(a.file), parser)
+    res = _extract(Path(a.file), parser, ocr=not a.no_ocr)
     res.save(a.output)
     if a.csv:
         with open(a.csv, "w", newline="", encoding="utf-8") as f:
@@ -217,6 +217,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("file")
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--csv", help="also write tag list as CSV")
+    p.add_argument("--no-ocr", action="store_true", help="skip scanned / outline pages instead of OCR")
     p.set_defaults(fn=cmd_extract)
 
     p = sub.add_parser("score-tags", help="score tag list against answer key")

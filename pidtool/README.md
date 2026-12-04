@@ -103,6 +103,14 @@ end point is the tag label, not the nozzle or the panel; no segregation, tray fi
 DWG must be converted to DXF first (for example with the free ODA File Converter, or the CAD
 system's own export).
 
+## Scanned and outline PDFs (OCR)
+
+Pages with no usable text (scans, or CAD plots with text drawn as outlines) are read by OCR
+automatically. Install the OCR extra once: `pip install -e "./pidtool[ocr]"`. OCR tags carry
+method `pdf-ocr` and lower confidence; the sheet check notes how many words OCR read. Use
+`extract --no-ocr` to skip these pages. Engine: RapidOCR (Apache-2.0) running PaddleOCR models
+on onnxruntime, no cloud service.
+
 ## Answer keys
 
 Prepared by Estimating from the final project documents, in Excel, saved as CSV. Templates in
@@ -125,7 +133,7 @@ out of precision. Use `score-tags --all-types` to count them anyway.
 | 20 random vector PDF sheets, 880 tags | 880 found, 0 false |
 | Same 20 sheets as DXF | 880 found, 0 false |
 | Exploded-line sheet | Flagged `fragmented` |
-| Scanned sheet | Flagged `raster`, not read |
+| Scanned sheet | Flagged `raster`, read by OCR: 97.7 % recall, 100 % precision |
 | Synthetic plot plan, 4 routes (m and mm units) | Lengths equal hand calculation |
 | Same plan, 0.2 m drafting gap / detached trench / missing tag | Bridged / `no_path` / `to_not_found` |
 
