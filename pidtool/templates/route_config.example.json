@@ -1,0 +1,24 @@
+{
+  "snap_tolerance_m": 0.5,
+  "networks": {
+    "pipe": {
+      "layers": [
+        "*RACK*"
+      ],
+      "vertical_m_per_end": 0.0,
+      "termination_m_per_end": 0.0,
+      "wastage_pct": 5.0,
+      "max_branch_m": 60.0
+    },
+    "cable": {
+      "layers": [
+        "E-TRENCH",
+        "*TRAY*"
+      ],
+      "vertical_m_per_end": 3.0,
+      "termination_m_per_end": 1.5,
+      "wastage_pct": 5.0,
+      "max_branch_m": 30.0
+    }
+  }
+}

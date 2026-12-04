@@ -207,3 +207,88 @@ def write_dxf(spec: SheetSpec, path: str | Path) -> None:
     msp.add_text("DWG NO. 100-PID-001 REV 2", height=3).set_placement((300, 5))
     msp.add_text("NOTE 1: ALL DIMENSIONS IN MM", height=2.5).set_placement((10, 5))
     doc.saveas(str(path))
+
+
+# ------------------------------------------------------------------- plot plan
+
+# Hand-calculated expected lengths for the synthetic plot plan below (metres, before allowances).
+# network_m = along rack/trench; branch = off-network run from the tag position to the network.
+PLOT_PLAN_EXPECTED = {
+    # Pipe: P-101A (60,-15) -> rack y=0 at x=60 (branch 15); along rack to x=160 (100);
+    #       TK-102 (160,40) -> nearest is main rack at (160,0) (branch 40).
+    "L-001": {"network_m": 100.0, "branch_from_m": 15.0, "branch_to_m": 40.0},
+    # Pipe: TK-101 (40,40) -> rack (40,0) branch 40; along rack to tee at x=100 (60), up the
+    #       branch rack to y=110 (110); TK-103 (100,125) branch 15. Total network 170.
+    "L-002": {"network_m": 170.0, "branch_from_m": 40.0, "branch_to_m": 15.0},
+    # Cable: SS-01 label (0,-62) -> trench start (0,-60) branch 2; north 50 to (0,-10);
+    #        east to x=60 (60); P-101A (60,-15) branch 5. Network 110.
+    "C-001": {"network_m": 110.0, "branch_from_m": 2.0, "branch_to_m": 5.0},
+    # Cable: across the 0.2 m CAD gap at x=89.8..90.0: 50 + 170 = 220; MOV-201 (170,-14) branch 4.
+    "C-002": {"network_m": 220.0, "branch_from_m": 2.0, "branch_to_m": 4.0},
+}
+
+
+def write_plot_plan_dxf(path: str | Path, unit: str = "m") -> None:
+    """Storage-terminal style plot plan. unit 'm' ($INSUNITS 6) or 'mm' ($INSUNITS 4)."""
+    import ezdxf
+
+    s = 1000.0 if unit == "mm" else 1.0
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 4 if unit == "mm" else 6
+    for name in ("PIPERACK", "E-TRENCH", "EQUIPMENT", "TEXT"):
+        doc.layers.add(name)
+    msp = doc.modelspace()
+
+    def ln(a, b, layer):
+        msp.add_line((a[0] * s, a[1] * s), (b[0] * s, b[1] * s), dxfattribs={"layer": layer})
+
+    def label(text, x, y):
+        msp.add_text(text, height=2.5 * s, dxfattribs={"layer": "TEXT"}).set_placement(
+            (x * s, y * s), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+
+    # Pipe rack: main spine y=0 from x=0 to 200 drawn as one line; branch rack tees in mid-span.
+    ln((0, 0), (200, 0), "PIPERACK")
+    msp.add_lwpolyline([(100 * s, 0), (100 * s, 110 * s)], dxfattribs={"layer": "PIPERACK"})
+
+    # Cable trench from substation: north, then east in two pieces with a 0.2 m drafting gap.
+    ln((0, -60), (0, -10), "E-TRENCH")
+    ln((0, -10), (89.8, -10), "E-TRENCH")
+    ln((90.0, -10), (180, -10), "E-TRENCH")
+    # A detached trench stub far away (drawing error to detect).
+    ln((300, -10), (320, -10), "E-TRENCH")
+
+    # Equipment and labels
+    for tag, (x, y), r in [("TK-101", (40, 40), 15), ("TK-102", (160, 40), 15), ("TK-103", (100, 125), 10)]:
+        msp.add_circle((x * s, y * s), r * s, dxfattribs={"layer": "EQUIPMENT"})
+        label(tag, x, y)
+    label("P-101A", 60, -15)
+    label("SS-01", 0, -62)
+    label("MOV-201", 170, -14)
+    label("MOV-301", 310, -14)       # only reachable from the detached stub
+    doc.saveas(str(path))
+
+
+def write_plot_plan_routes(path: str | Path) -> None:
+    rows = [
+        ("L-001", "P-101A", "TK-102", "pipe", '6" PIPE A1A', 1),
+        ("L-002", "TK-101", "TK-103", "pipe", '8" PIPE A1A', 1),
+        ("C-001", "SS-01", "P-101A", "cable", "CABLE 3CX95 LV", 1),
+        ("C-002", "SS-01", "MOV-201", "cable", "CABLE 4CX4 LV", 2),
+        ("C-003", "SS-01", "MOV-301", "cable", "CABLE 4CX4 LV", 1),   # disconnected: flagged
+        ("C-004", "SS-01", "XV-999", "cable", "CABLE 4CX4 LV", 1),    # not on drawing: flagged
+    ]
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["route_id", "from_tag", "to_tag", "network", "item_key", "runs"])
+        w.writerows(rows)
+
+
+PLOT_PLAN_CONFIG = {
+    "snap_tolerance_m": 0.5,
+    "networks": {
+        "pipe": {"layers": ["*RACK*"], "vertical_m_per_end": 0.0, "termination_m_per_end": 0.0,
+                 "wastage_pct": 5.0, "max_branch_m": 60.0},
+        "cable": {"layers": ["E-TRENCH", "*TRAY*"], "vertical_m_per_end": 3.0,
+                  "termination_m_per_end": 1.5, "wastage_pct": 5.0, "max_branch_m": 30.0},
+    },
+}

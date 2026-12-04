@@ -4,6 +4,7 @@
   pidtool extract <drawing.pdf|.dxf> -o out.json    tags + integrity + symbol counts
   pidtool score-tags --truth key.csv --pred out.json [--report report.md]
   pidtool score-qty  --truth mto_key.csv --pred mto_tool.csv [--tolerance 0.05]
+  pidtool route   <plot_plan.dxf> --routes r.csv --config c.json -o folder
   pidtool demo    -o folder                         synthetic sheets + answer key + scores
 """
 
@@ -80,6 +81,30 @@ def cmd_score_qty(a) -> int:
     return 0
 
 
+def cmd_route(a) -> int:
+    from .plotplan import load_plot_plan
+    from .routes import RouteConfig, measure_routes, read_routes, report_md, write_mto_csv, write_results_csv
+    from .normalize import normalize_key
+
+    cfg = RouteConfig.load(a.config)
+    plan = load_plot_plan(a.plot_plan, cfg, a.locations)
+    reqs = read_routes(a.routes)
+    results = measure_routes(reqs, plan.networks, cfg.networks, plan.locate)
+    for r in results:
+        for end in (r.request.from_tag, r.request.to_tag):
+            n = plan.duplicates.get(normalize_key(end))
+            if n:
+                r.flags.append(f"{end} is written {n} times on the plot plan; first occurrence used")
+    out = Path(a.output)
+    out.mkdir(parents=True, exist_ok=True)
+    write_results_csv(results, out / "routes_measured.csv")
+    write_mto_csv(results, out / "routes_mto.csv")
+    md = report_md(results, [n.diagnostics() for n in plan.networks.values()], cfg.networks)
+    (out / "routes_report.md").write_text(md, encoding="utf-8")
+    print(md)
+    return 0
+
+
 def cmd_demo(a) -> int:
     from . import synthetic as syn
     out = Path(a.output)
@@ -137,6 +162,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--report")
     p.add_argument("--title", default="Quantity score")
     p.set_defaults(fn=cmd_score_qty)
+
+    p = sub.add_parser("route", help="measure routes on a plot plan DXF")
+    p.add_argument("plot_plan")
+    p.add_argument("--routes", required=True, help="CSV: route_id, from_tag, to_tag, network, item_key, runs")
+    p.add_argument("--config", required=True, help="route configuration JSON (layers, allowances)")
+    p.add_argument("--locations", help="CSV: tag, x, y (drawing units) for items not labelled")
+    p.add_argument("-o", "--output", default="out/routes")
+    p.set_defaults(fn=cmd_route)
 
     p = sub.add_parser("demo", help="run on synthetic sheets")
     p.add_argument("-o", "--output", default="out/demo")
