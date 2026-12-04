@@ -28,3 +28,23 @@ def test_scanned_sheet_is_read_by_ocr(tmp_path):
     assert all(t.source.method.startswith("pdf-ocr") and t.confidence < 1.0 for t in res.tags)
     off = extract_pdf(tmp_path / "scan.pdf", ocr=False)
     assert off.tags == [] and any("OCR switched off" in r for r in off.integrity[0].reasons)
+
+
+def test_star_read_as_inch_mark():
+    from pidtool.extract.pdf_ocr import _fix_digits
+    assert _fix_digits('L-302-20-16*-A1A') == 'L-302-20-16"-A1A'
+    assert _fix_digits('L-804-15-2*-(H-1)') == 'L-804-15-2"-(H-1)'
+    assert _fix_digits('NOTE*') == 'NOTE*'
+
+
+def test_ocr_bubble_rows_join_with_wider_tolerance():
+    from pidtool.conventions import Conventions
+    from pidtool.extract.text_candidates import Word, tags_from_words
+    from pidtool.normalize import TagParser
+    parser = TagParser(Conventions(loop_number_regex=r"\d{3,6}[A-Z]?(?:-\d{2})?",
+                                   valve_function_suffixes=["V", "CV", "SV", "RV"]))
+    # OCR boxes hug the glyphs: rows 1.8 glyph heights apart, slightly off centre
+    words = [Word("TRV", 10.0, 0.0, 16.0, 2.0), Word("80032", 9.0, 5.6, 18.0, 7.6), Word("02", 12.5, 11.2, 15.5, 13.2)]
+    assert [t.tag_number for t in tags_from_words(words, parser, "d", 1, "t")] == []
+    got = [t.tag_number for t in tags_from_words(words, parser, "d", 1, "t", stack_tol=1.8)]
+    assert got == ["TRV-80032-02"]

@@ -54,23 +54,24 @@ def _bbox(ws: list[Word]) -> tuple[float, float, float, float]:
     return (min(w.x0 for w in ws), min(w.top for w in ws), max(w.x1 for w in ws), max(w.bottom for w in ws))
 
 
-def _below(a: Word, pool: list[Word]) -> Word | None:
-    """The word in `pool` directly under `a`, centred on it, nearest first."""
+def _below(a: Word, pool: list[Word], tol: float = 1.0) -> Word | None:
+    """The word in `pool` directly under `a`, centred on it, nearest first. `tol` widens the
+    gap and centring limits (OCR boxes hug the glyphs, so bubble rows look further apart)."""
     best, best_gap = None, None
     for b in pool:
         if b is a:
             continue
         gap = b.top - a.bottom
-        if gap < -0.3 * a.h or gap > 1.2 * max(a.h, b.h):
+        if gap < -0.3 * a.h or gap > 1.2 * tol * max(a.h, b.h):
             continue
-        if abs(a.cx - b.cx) > 0.6 * max(a.x1 - a.x0, b.x1 - b.x0, a.h):
+        if abs(a.cx - b.cx) > 0.6 * tol * max(a.x1 - a.x0, b.x1 - b.x0, a.h):
             continue
         if best is None or gap < best_gap:
             best, best_gap = b, gap
     return best
 
 
-def _stacked(words: list[Word]) -> list[tuple[str, list[Word], float]]:
+def _stacked(words: list[Word], tol: float = 1.0) -> list[tuple[str, list[Word], float]]:
     """Instrument bubble text: function letters above a loop number, optionally with a
     third row (suffix or sequence, e.g. PT / 30001 / 04). The three-row reading is offered
     first; if the project rules reject it, the two-row reading is still tried."""
@@ -79,10 +80,10 @@ def _stacked(words: list[Word]) -> list[tuple[str, list[Word], float]]:
     suffixes = [w for w in words if _SUFFIX.match(w.text)]
     out = []
     for a in letters:
-        b = _below(a, loops)
+        b = _below(a, loops, tol)
         if b is None:
             continue
-        c = _below(b, suffixes)
+        c = _below(b, suffixes, tol)
         if c is not None:
             out.append((f"{a.text}-{b.text}-{c.text}", [a, b, c], 0.95))
         out.append((f"{a.text}-{b.text}", [a, b], 0.9))
@@ -117,11 +118,12 @@ def _horizontal_runs(words: list[Word], max_words: int = 4) -> list[tuple[str, l
 
 
 def tags_from_words(words: list[Word], parser: TagParser, document: str, sheet: int,
-                    method: str) -> list[Tag]:
-    """Return one Tag per distinct tag found on the sheet (first occurrence kept, count recorded)."""
+                    method: str, stack_tol: float = 1.0) -> list[Tag]:
+    """Return one Tag per distinct tag found on the sheet (first occurrence kept, count recorded).
+    stack_tol > 1 widens the bubble-row joining limits (used for OCR words)."""
     words = [w for w in words if w.text.strip()]
     candidates: list[tuple[str, list[Word], float]] = [(w.text, [w], 1.0) for w in words]
-    candidates += _stacked(words)
+    candidates += _stacked(words, stack_tol)
     candidates += [(t, ws, 0.8) for t, ws in _horizontal_runs(words)]
 
     found: dict[str, Tag] = {}

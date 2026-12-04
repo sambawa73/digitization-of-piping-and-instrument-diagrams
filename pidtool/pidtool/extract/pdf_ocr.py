@@ -81,9 +81,14 @@ def _engine(name: str = DEFAULT_ENGINE):
 _DIGIT_FIX = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "|": "1"})
 
 
+_STAR_INCH = re.compile(r"(?<=\d)[*\u00b0\u00ba](?=-|$)")
+
+
 def _fix_digits(token: str) -> str:
-    """Common OCR confusions inside number groups: O->0, I/l->1 when between digits.
+    """Common OCR confusions: an inch mark read as '*' (or a degree sign) after a size
+    (2*-A1A -> 2"-A1A); inside number groups O->0 and I/l->1 when between digits.
     Letters elsewhere are left alone (they may be real tag letters)."""
+    token = _STAR_INCH.sub('"', token)
     return re.sub(r"(?<=\d)[OoIl|](?=\d)|(?<=\d)[OoIl|]$|(?<=-)[OoIl|](?=\d)",
                   lambda m: m.group(0).translate(_DIGIT_FIX), token)
 

@@ -71,7 +71,7 @@ def extract_pdf(path: str | Path, parser: TagParser | None = None, ocr: bool = T
                 image_cover=_image_cover(page), diagonal=math.hypot(page.width, page.height),
             )
             result.integrity.append(integ)
-            method, conf_scale = "pdf-text", 1.0
+            method, conf_scale, stack_tol = "pdf-text", 1.0, 1.0
             if integ.status == Status.EMPTY.value:
                 continue
             if integ.status in (Status.RASTER.value, Status.TEXT_AS_OUTLINES.value):
@@ -90,11 +90,11 @@ def extract_pdf(path: str | Path, parser: TagParser | None = None, ocr: bool = T
                 words = [Word(clean_text(w.text), w.x0, w.top, w.x1, w.bottom) for w, _ in scored]
                 mean = sum(sc for _, sc in scored) / len(scored) if scored else 0.0
                 integ.reasons.append(f"read by OCR ({ocr_engine}): {len(words)} words, mean OCR score {mean:.2f}")
-                method, conf_scale = f"pdf-ocr:{ocr_engine}", 0.85
+                method, conf_scale, stack_tol = f"pdf-ocr:{ocr_engine}", 0.85, 1.8
             texts.update(w.text for w in words)
             result.words += [[w.text, round(w.x0, 2), round(w.top, 2) + 10000.0 * i, round(w.h, 3)]
                              for w in words]   # pages offset so words on different pages never pair
-            for tag in tags_from_words(words, parser, path.name, i, method=method):
+            for tag in tags_from_words(words, parser, path.name, i, method=method, stack_tol=stack_tol):
                 tag.confidence = round(tag.confidence * conf_scale, 3)
                 key = normalize_key(tag.tag_number)
                 if key in seen:
