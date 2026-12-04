@@ -81,3 +81,18 @@ def test_three_row_instrument_bubble():
              Word("FT", 50.0, 0.0, 53.0, h), Word("1001", 49.0, 3.0, 54.0, 3.0 + h)]   # two-row bubble
     got = sorted(t.tag_number for t in tags_from_words(words, parser, "d", 1, "t"))
     assert got == ["FT-1001", "PT-30001-04"]
+
+
+def test_shared_suffix_bubble_expands_to_each_tag():
+    from pidtool.conventions import Conventions
+    from pidtool.extract.text_candidates import Word, expand_shared_suffix, tags_from_words
+    from pidtool.normalize import TagParser
+    assert expand_shared_suffix("HZS-81100-01/02") == ["HZS-81100-01", "HZS-81100-02"]
+    assert expand_shared_suffix("PT-30001-6/7") == ["PT-30001-6", "PT-30001-7"]
+    assert expand_shared_suffix('L-100-01-2"-A1A') == ['L-100-01-2"-A1A']
+    parser = TagParser(Conventions(loop_number_regex=r"\d{3,6}[A-Z]?(?:-\d{2})?"))
+    h = 2.5
+    words = [Word("HZS", 0.0, 0.0, 4.5, h), Word("81100", -1.5, 3.0, 6.0, 3.0 + h),
+             Word("01/02", -0.5, 6.0, 5.0, 6.0 + h)]
+    got = sorted(t.tag_number for t in tags_from_words(words, parser, "d", 1, "t"))
+    assert got == ["HZS-81100-01", "HZS-81100-02"]

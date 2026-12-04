@@ -84,6 +84,35 @@ def cmd_score_qty(a) -> int:
     return 0
 
 
+def cmd_context(a) -> int:
+    """Print the drawing text around each given tag's loop or line number."""
+    from .normalize import TagParser as _TP
+    parser = _TP(Conventions.load(a.conventions))
+    files = [(Path(p).name, ExtractionResult.load(p)) for p in a.pred]
+    for tag in a.tags:
+        parsed = parser.parse(tag)
+        cls = parsed.tag_class.value if parsed else ""
+        core = sc.core_digits(tag, cls)
+        print(f"## {tag} (looking for {core!r})")
+        hits = 0
+        for name, res in files:
+            for w in res.words:
+                if core and core in sc._digits(w[0]):
+                    x, y, h = float(w[1]), float(w[2]), max(float(w[3]), 1e-6)
+                    near = [v for v in res.words
+                            if abs(float(v[1]) - x) <= a.radius * h and abs(float(v[2]) - y) <= a.radius * h]
+                    near.sort(key=lambda v: (round(float(v[2]) / h), float(v[1])))
+                    print(f"  {name} @ ({x:.0f}, {-y:.0f}): " + " | ".join(v[0] for v in near))
+                    hits += 1
+                    if hits >= a.max_hits:
+                        break
+            if hits >= a.max_hits:
+                break
+        if not hits:
+            print("  number not found in any drawing text")
+    return 0
+
+
 def cmd_evidence(a) -> int:
     from .evidence import evidence_report_md, evidence_rows, write_evidence_csv
     results = [ExtractionResult.load(p) for p in a.files]
@@ -192,6 +221,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--report")
     p.add_argument("--title", default="Quantity score")
     p.set_defaults(fn=cmd_score_qty)
+
+    p = sub.add_parser("context", help="show drawing text around tags (diagnose misses)")
+    p.add_argument("--pred", required=True, nargs="+", help="extraction JSON files")
+    p.add_argument("--tags", required=True, nargs="+")
+    p.add_argument("--radius", type=float, default=5.0, help="in text heights")
+    p.add_argument("--max-hits", type=int, default=5)
+    p.set_defaults(fn=cmd_context)
 
     p = sub.add_parser("evidence", help="check extracted tags against symbols drawn beside them")
     p.add_argument("files", nargs="+", help="extraction JSON files (from DXF)")

@@ -18,7 +18,19 @@ from ..normalize import TagParser, normalize_key
 
 _LETTERS = re.compile(r"^[A-Z]{1,5}$")
 _LOOP = re.compile(r"^\d{1,3}-?\d{2,6}[A-Z]?$|^\d{3,6}[A-Z]?$")
-_SUFFIX = re.compile(r"^\d{1,3}[A-Z]?$|^[A-Z]$")
+_SUFFIX = re.compile(r"^\d{1,3}[A-Z]?$|^[A-Z]$|^\d{1,3}(?:/\d{1,3})+$")
+_SHARED_SUFFIX = re.compile(r"^(?P<base>.*?[-\s])(?P<first>\d{1,3})(?P<rest>(?:/\d{1,3})+)$")
+
+
+def expand_shared_suffix(text: str) -> list[str]:
+    """One bubble or label shared by several tags: HZS-81100-01/02 -> HZS-81100-01, HZS-81100-02.
+    Only a trailing number group separated by '/' is expanded; anything else is returned as is."""
+    m = _SHARED_SUFFIX.match(text)
+    if not m:
+        return [text]
+    parts = [m.group("first")] + m.group("rest").strip("/").split("/")
+    width = len(m.group("first"))
+    return [m.group("base") + p.zfill(width) for p in parts]
 
 
 @dataclass
@@ -120,18 +132,27 @@ def tags_from_words(words: list[Word], parser: TagParser, document: str, sheet: 
         ids = {id(w) for w in ws}
         if conf < 1.0 and ids & used_words:
             continue
-        parsed = parser.parse(text)
-        if parsed is None:
+        variants = expand_shared_suffix(text)
+        parsed_all = [parser.parse(v) for v in variants]
+        if not all(parsed_all):
+            if len(variants) > 1:
+                continue
+            parsed_all = []
+        if not parsed_all:
             continue
         used_words |= ids
-        key = normalize_key(parsed.tag_number)
-        if key in found:
-            found[key].attributes["occurrences"] = str(int(found[key].attributes.get("occurrences", "1")) + 1)
-            continue
-        found[key] = Tag(
-            tag_number=parsed.tag_number, tag_class=parsed.tag_class, raw_text=text,
-            attributes={**parsed.attributes, "occurrences": "1"},
-            source=SourceRef(document=document, sheet=sheet, bbox=_bbox(ws), method=method),
-            confidence=conf,
-        )
+        for parsed in parsed_all:
+            key = normalize_key(parsed.tag_number)
+            if key in found:
+                found[key].attributes["occurrences"] = str(int(found[key].attributes.get("occurrences", "1")) + 1)
+                continue
+            attrs = {**parsed.attributes, "occurrences": "1"}
+            if len(parsed_all) > 1:
+                attrs["shared_label"] = text
+            found[key] = Tag(
+                tag_number=parsed.tag_number, tag_class=parsed.tag_class, raw_text=text,
+                attributes=attrs,
+                source=SourceRef(document=document, sheet=sheet, bbox=_bbox(ws), method=method),
+                confidence=conf,
+            )
     return list(found.values())
