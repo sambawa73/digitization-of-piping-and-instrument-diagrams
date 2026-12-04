@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import csv
 import sys
 from pathlib import Path
@@ -210,6 +211,35 @@ def cmd_pick(a) -> int:
     return 0
 
 
+def cmd_diff(a) -> int:
+    from .diff import diff_md
+    md = diff_md([ExtractionResult.load(p) for p in a.old], [ExtractionResult.load(p) for p in a.new], a.prefix)
+    if a.report:
+        Path(a.report).write_text(md, encoding="utf-8")
+    print(md)
+    return 0
+
+
+def cmd_legend(a) -> int:
+    import ezdxf
+    from . import legend as lg
+    leg = ezdxf.readfile(a.legend)
+    rows = lg.legend_rows(leg)
+    if not rows:
+        print("No symbol with a description beside it found on the legend sheet.")
+        return 1
+    drawings = [ezdxf.readfile(p) for p in a.drawings]
+    matches = lg.match_blocks(leg, drawings)
+    base = json.loads(Path(a.base_config).read_text(encoding="utf-8")) if a.base_config else None
+    lg.write_config(matches, a.output, base)
+    md = lg.report_md(matches, len(rows))
+    if a.report:
+        Path(a.report).write_text(md, encoding="utf-8")
+    print(md)
+    print(f"valve configuration written to {a.output}; use it with `pidtool valves --config {a.output}`")
+    return 0
+
+
 def cmd_route(a) -> int:
     from .plotplan import load_plot_plan
     from .routes import RouteConfig, measure_routes, read_routes, report_md, write_mto_csv, write_results_csv
@@ -339,6 +369,21 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--label", nargs="*", help="keep sheets whose drawing number contains this text")
     p.add_argument("-o", "--output", required=True)
     p.set_defaults(fn=cmd_pick)
+
+    p = sub.add_parser("diff", help="tags and symbols added or removed between two issues")
+    p.add_argument("--old", required=True, nargs="+", help="extraction JSON files, older issue")
+    p.add_argument("--new", required=True, nargs="+", help="extraction JSON files, newer issue")
+    p.add_argument("--prefix", nargs="*", help="only these tag prefixes, e.g. NRV HV")
+    p.add_argument("--report")
+    p.set_defaults(fn=cmd_diff)
+
+    p = sub.add_parser("legend", help="type drawing symbols by shape from the P&ID legend sheet")
+    p.add_argument("legend", help="legend sheet DXF")
+    p.add_argument("--drawings", required=True, nargs="+", help="P&ID DXF files whose blocks are typed")
+    p.add_argument("--base-config", help="existing valves.json to extend (its symbol_types win)")
+    p.add_argument("-o", "--output", default="valves_legend.json")
+    p.add_argument("--report")
+    p.set_defaults(fn=cmd_legend)
 
     p = sub.add_parser("route", help="measure routes on a plot plan DXF")
     p.add_argument("plot_plan")

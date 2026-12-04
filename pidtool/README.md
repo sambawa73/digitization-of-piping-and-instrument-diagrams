@@ -86,6 +86,25 @@ document, item_key, quantity): `pidtool score-qty --by-document --truth takeoff_
 --pred out/valves/valves_by_document.csv`. Take-off sheets with no quantities are listed as not
 populated, with the tool's count, and are not scored.
 
+## Symbol types from the legend sheet
+
+```bash
+pidtool legend legend.dxf --drawings dxf/*.dxf -o valves_legend.json --report legend.md
+pidtool valves out/*.json --config valves_legend.json -o out/valves
+```
+
+The legend sheet names each symbol in words. Legends often use their own blocks, at another
+scale and under other names, so drawing blocks are typed by outline shape (any scale, rotation
+by 90 degrees or mirror) against each legend symbol. A type is used only when the shape is close
+and clearly closer than any symbol of another type; non-valve legend rows (arrows, reducers)
+compete too, so they are not mistaken for valves. The report lists each assignment with its
+legend text and distances.
+
+## Changes between issues
+
+`pidtool diff --old old/*.json --new new/*.json [--prefix NRV HV]` lists tags removed and added
+and symbol counts changed. Use it to check which issue a take-off was counted from.
+
 ## Several drawing sheets in one DXF
 
 Consultants often place many sheets side by side in one DWG, and superseded folders may hold

@@ -48,6 +48,10 @@ NAME_RULES: list[tuple[str, str]] = [
     (r"bucket|basket", "STRAINER BASKET"),
     (r"^y$|y.?strainer|y.?type", "STRAINER Y-TYPE"),
     (r"strainer", "STRAINER"),
+    (r"filter", "STRAINER"),
+    (r"vacuum|pvrv", "PRESSURE VACUUM RELIEF VALVE"),
+    (r"emergency.?relief|\berv\b", "EMERGENCY RELIEF VALVE"),
+    (r"relief|safety.?valve|\bpsv\b|\bprv\b|\btrv\b", "RELIEF VALVE"),
 ]
 
 # block names that say the block is something else; never learned as a valve or actuator
