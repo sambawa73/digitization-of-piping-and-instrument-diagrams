@@ -25,6 +25,6 @@ def test_scanned_sheet_is_read_by_ocr(tmp_path):
     assert any("read by OCR" in r for r in res.integrity[0].reasons)
     s = sc.score_tags(sc.read_tag_csv(tmp_path / "key.csv"), sc.tags_from_result(res))
     assert s.overall.precision >= 0.95 and s.overall.recall >= 0.90
-    assert all(t.source.method == "pdf-ocr" and t.confidence < 1.0 for t in res.tags)
+    assert all(t.source.method.startswith("pdf-ocr") and t.confidence < 1.0 for t in res.tags)
     off = extract_pdf(tmp_path / "scan.pdf", ocr=False)
     assert off.tags == [] and any("OCR switched off" in r for r in off.integrity[0].reasons)

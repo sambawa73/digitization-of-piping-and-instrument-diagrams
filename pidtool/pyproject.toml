@@ -20,6 +20,11 @@ dependencies = [
 ocr = [
     "rapidocr_onnxruntime==1.2.3",   # Apache-2.0; PaddleOCR PP-OCRv3 models, onnxruntime (MIT)
 ]
+ocr-bench = [                        # for the engine benchmark only
+    "rapidocr==3.10.0",              # Apache-2.0; PP-OCRv5 / v6 models, downloaded on first use
+    "onnxruntime",                   # MIT
+    "pytesseract",                   # Apache-2.0; needs the tesseract binary (brew install tesseract)
+]
 dev = [
     "pytest",                # MIT
     "reportlab",             # BSD, used only to generate test sheets

@@ -55,7 +55,8 @@ def _words(page) -> list[Word]:
     return out
 
 
-def extract_pdf(path: str | Path, parser: TagParser | None = None, ocr: bool = True) -> ExtractionResult:
+def extract_pdf(path: str | Path, parser: TagParser | None = None, ocr: bool = True,
+                ocr_engine: str = "rapid-v3") -> ExtractionResult:
     path = Path(path)
     parser = parser or TagParser()
     result = ExtractionResult(document=path.name)
@@ -82,14 +83,14 @@ def extract_pdf(path: str | Path, parser: TagParser | None = None, ocr: bool = T
                     if pdfium_doc is None:
                         import pypdfium2
                         pdfium_doc = pypdfium2.PdfDocument(str(path))
-                    scored = ocr_words(pdfium_doc[i - 1])
+                    scored = ocr_words(pdfium_doc[i - 1], engine=ocr_engine)
                 except Exception as e:   # OCR missing or failed: report, do not stop the run
                     integ.reasons.append(f"not read: OCR failed ({e})")
                     continue
                 words = [Word(clean_text(w.text), w.x0, w.top, w.x1, w.bottom) for w, _ in scored]
                 mean = sum(sc for _, sc in scored) / len(scored) if scored else 0.0
-                integ.reasons.append(f"read by OCR: {len(words)} words, mean OCR score {mean:.2f}")
-                method, conf_scale = "pdf-ocr", 0.85
+                integ.reasons.append(f"read by OCR ({ocr_engine}): {len(words)} words, mean OCR score {mean:.2f}")
+                method, conf_scale = f"pdf-ocr:{ocr_engine}", 0.85
             texts.update(w.text for w in words)
             result.words += [[w.text, round(w.x0, 2), round(w.top, 2) + 10000.0 * i, round(w.h, 3)]
                              for w in words]   # pages offset so words on different pages never pair

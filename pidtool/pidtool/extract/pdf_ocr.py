@@ -26,13 +26,56 @@ class OCRUnavailable(RuntimeError):
     pass
 
 
-@lru_cache(maxsize=1)
-def _engine():
-    try:
-        from rapidocr_onnxruntime import RapidOCR
-    except Exception as e:  # pragma: no cover - depends on the install
-        raise OCRUnavailable("OCR engine not installed: pip install rapidocr_onnxruntime") from e
-    return RapidOCR()
+# Engines. Each returns a callable: image (numpy RGB) -> list of (4-point box, text, score).
+#   rapid-v3   rapidocr_onnxruntime 1.x, PP-OCRv3 models bundled in the package (default; tested)
+#   rapid-v5   rapidocr 3.x with PP-OCRv5 models (downloaded by rapidocr on first use)
+#   rapid-v6   rapidocr 3.x with PP-OCRv6 models
+#   tesseract  Tesseract 5 via pytesseract (needs the tesseract binary)
+ENGINES = ("rapid-v3", "rapid-v5", "rapid-v6", "tesseract")
+DEFAULT_ENGINE = "rapid-v3"
+
+
+@lru_cache(maxsize=4)
+def _engine(name: str = DEFAULT_ENGINE):
+    if name == "rapid-v3":
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+        except Exception as e:  # pragma: no cover - depends on the install
+            raise OCRUnavailable("pip install rapidocr_onnxruntime") from e
+        eng = RapidOCR()
+        return lambda img: eng(img)[0] or []
+    if name in ("rapid-v5", "rapid-v6"):
+        try:
+            from rapidocr import OCRVersion, RapidOCR
+        except Exception as e:  # pragma: no cover
+            raise OCRUnavailable("pip install rapidocr onnxruntime") from e
+        ver = OCRVersion.PPOCRV5 if name == "rapid-v5" else getattr(OCRVersion, "PPOCRV6")
+        eng = RapidOCR(params={"Det.ocr_version": ver, "Rec.ocr_version": ver})
+
+        def run(img):
+            r = eng(img)
+            if r is None or getattr(r, "boxes", None) is None:
+                return []
+            return [(b.tolist(), t, s) for b, t, s in zip(r.boxes, r.txts, r.scores)]
+        return run
+    if name == "tesseract":
+        try:
+            import pytesseract
+        except Exception as e:  # pragma: no cover
+            raise OCRUnavailable("pip install pytesseract, and install the tesseract binary") from e
+
+        def run(img):
+            d = pytesseract.image_to_data(img, config="--psm 11", output_type=pytesseract.Output.DICT)
+            out = []
+            for i, text in enumerate(d["text"]):
+                conf = float(d["conf"][i])
+                if not text.strip() or conf < 0:
+                    continue
+                x, y, w, h = d["left"][i], d["top"][i], d["width"][i], d["height"][i]
+                out.append(([[x, y], [x + w, y], [x + w, y + h], [x, y + h]], text, conf / 100.0))
+            return out
+        return run
+    raise OCRUnavailable(f"unknown OCR engine {name!r}; choose from {', '.join(ENGINES)}")
 
 
 _DIGIT_FIX = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1", "|": "1"})
@@ -79,10 +122,10 @@ def _split_line(text: str, x0: float, top: float, x1: float, bottom: float, vert
     return out
 
 
-def ocr_words(page, dpi: int = DPI) -> list[tuple[Word, float]]:
+def ocr_words(page, dpi: int = DPI, engine: str = DEFAULT_ENGINE) -> list[tuple[Word, float]]:
     """(word, OCR score) for a pypdfium2 page, in PDF points, y-down."""
     import numpy as np
-    eng = _engine()
+    eng = _engine(engine)
     scale = dpi / 72.0
     img = np.array(page.render(scale=scale).to_pil().convert("RGB"))
     h, w = img.shape[:2]
@@ -92,8 +135,7 @@ def ocr_words(page, dpi: int = DPI) -> list[tuple[Word, float]]:
     for ty in range(0, max(h - OVERLAP_PX, 1), step):
         for tx in range(0, max(w - OVERLAP_PX, 1), step):
             tile = img[ty:ty + TILE_PX, tx:tx + TILE_PX]
-            res, _ = eng(tile)
-            for box, text, score in res or []:
+            for box, text, score in eng(tile):
                 score = float(score)
                 if score < MIN_SCORE or not text.strip():
                     continue

@@ -23,11 +23,11 @@ from .normalize import TagParser
 from . import score as sc
 
 
-def _extract(path: Path, parser: TagParser, ocr: bool = True) -> ExtractionResult:
+def _extract(path: Path, parser: TagParser, ocr: bool = True, ocr_engine: str = "rapid-v3") -> ExtractionResult:
     suffix = path.suffix.lower()
     if suffix == ".pdf":
         from .extract.pdf_vector import extract_pdf
-        return extract_pdf(path, parser, ocr=ocr)
+        return extract_pdf(path, parser, ocr=ocr, ocr_engine=ocr_engine)
     if suffix == ".dxf":
         from .extract.dxf import extract_dxf
         return extract_dxf(path, parser)
@@ -45,7 +45,7 @@ def cmd_check(a) -> int:
 
 def cmd_extract(a) -> int:
     parser = TagParser(Conventions.load(a.conventions))
-    res = _extract(Path(a.file), parser, ocr=not a.no_ocr)
+    res = _extract(Path(a.file), parser, ocr=not a.no_ocr, ocr_engine=a.ocr_engine)
     res.save(a.output)
     if a.csv:
         with open(a.csv, "w", newline="", encoding="utf-8") as f:
@@ -218,6 +218,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-o", "--output", required=True)
     p.add_argument("--csv", help="also write tag list as CSV")
     p.add_argument("--no-ocr", action="store_true", help="skip scanned / outline pages instead of OCR")
+    p.add_argument("--ocr-engine", default="rapid-v3", choices=["rapid-v3", "rapid-v5", "rapid-v6", "tesseract"],
+                   help="OCR engine for scanned / outline pages (default rapid-v3)")
     p.set_defaults(fn=cmd_extract)
 
     p = sub.add_parser("score-tags", help="score tag list against answer key")
