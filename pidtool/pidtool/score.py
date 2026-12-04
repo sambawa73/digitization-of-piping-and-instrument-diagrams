@@ -134,10 +134,11 @@ def classify_misses(s: "TagScore", truth: dict[str, tuple[str, str]], docs) -> N
     """For each missed tag, decide whether the drawings show it.
 
     Lines: the line number digits appear in some drawing text.
-    Other tags: the function letters and the loop digits must appear together, either in one
-    text (PT-30009, PT30009-08) or as a letters-only word with a word holding the loop digits
-    within three text heights of it (the rows of an instrument bubble). Digits alone are not
-    enough: "30004" inside the pump label P-300-04 does not show TE-300-04-03.
+    Other tags: the function letters, the loop digits and the final suffix must appear
+    together, either in one text (PT-30009-08) or as bubble rows near each other (PT / 30009 /
+    08, or 01/02 for a shared bubble). Digits alone are not enough: "30004" inside the pump
+    label P-300-04 does not show TE-300-04-03, and HZS / 81100 / 01 does not show
+    HZS-811-00-02.
 
     not_on_drawing = the drawings do not show the tag (key or document gap, not a tool miss);
     on_drawing = the tool missed it or the drawing numbers it differently.
@@ -163,7 +164,9 @@ def classify_misses(s: "TagScore", truth: dict[str, tuple[str, str]], docs) -> N
         prefix = tag_prefix(tag)
         if not prefix:
             return any(core in d for doc in prepared for _, d, *_ in doc)
-        together = prefix + core
+        groups = re.findall(r"\d+", tag)
+        suffix = groups[-1] if cls != "equipment" and len(groups) >= 2 else ""
+        together = prefix + core + suffix
         for doc in prepared:
             if any(together in n for n, *_ in doc):
                 return True
@@ -173,8 +176,19 @@ def classify_misses(s: "TagScore", truth: dict[str, tuple[str, str]], docs) -> N
             holders = [w for w in doc if core in w[1]]
             for _, _, x, y, h in letters:
                 r = 3.0 * max(h, 1e-6)
-                if any(abs(x2 - x) <= r and abs(y2 - y) <= r for _, _, x2, y2, _ in holders):
+                near = [w for w in holders if abs(w[2] - x) <= r and abs(w[3] - y) <= r]
+                if not near:
+                    continue
+                if not suffix:
                     return True
+                # the suffix must be there too: in the loop text itself or as its own row
+                if any((core + suffix) in w[1] for w in near):
+                    return True
+                rows = [w for w in doc if abs(w[2] - x) <= r and abs(w[3] - y) <= 1.5 * r]
+                for w in rows:
+                    parts = re.findall(r"\d+", w[0]) if "/" in w[0] else [w[1]]
+                    if suffix in parts:
+                        return True
         return False
 
     for tag in s.overall.missed:

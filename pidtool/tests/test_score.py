@@ -74,7 +74,7 @@ def test_misses_split_by_whether_the_drawing_shows_the_number():
                   ('L-940-08-4"-A3A', "line"))
     pred = _tags(("PT-300-09-03", "instrument"))
     s = sc.score_tags(truth, pred)
-    texts = ["PT", "30009", "03", "SEAL OIL", 'L-100-01-2"-A1A']
+    texts = ["PT", "30009", "08", "SEAL OIL", 'L-100-01-2"-A1A']
     sc.classify_misses(s, truth, texts)
     assert s.miss_causes == {"PT-300-09-08": "on_drawing", "TE-300-04-04": "not_on_drawing",
                              'L-940-08-4"-A3A': "not_on_drawing"}
@@ -85,8 +85,19 @@ def test_strict_miss_diagnosis_needs_letters_with_loop():
     truth = _tags(("TE-300-04-03", "instrument"), ("PT-300-09-08", "instrument"), ("FT-500-01-01", "instrument"))
     s = sc.score_tags(truth, {})
     words = [["P-300-04", 0, 0, 2.5],                     # pump label: digits only, no TE
-             ["PT", 100, 0, 2.5], ["30009", 99, 3, 2.5],  # bubble rows: letters over loop
+             ["PT", 100, 0, 2.5], ["30009", 99, 3, 2.5], ["08", 100, 6, 2.5],  # bubble rows
              ["FT", 300, 0, 2.5], ["50001", 900, 900, 2.5]]  # letters and digits far apart
     sc.classify_misses(s, truth, [words])
     assert s.miss_causes == {"TE-300-04-03": "not_on_drawing", "PT-300-09-08": "on_drawing",
                              "FT-500-01-01": "not_on_drawing"}
+
+
+def test_miss_diagnosis_requires_suffix():
+    truth = _tags(("HZS-811-00-02", "instrument"), ("PT-300-09-08", "instrument"), ("XS-811-05-02", "instrument"))
+    s = sc.score_tags(truth, {})
+    words = [["HZS", 0, 0, 2.5], ["81100", -1, 3, 2.5], ["01", 0, 6, 2.5],       # drawn as -01 only
+             ["PT", 100, 0, 2.5], ["30009", 99, 3, 2.5], ["08", 100, 6, 2.5],   # really drawn
+             ["XS", 300, 0, 2.5], ["81105", 299, 3, 2.5], ["01/02", 300, 6, 2.5]]  # shared bubble
+    sc.classify_misses(s, truth, [words])
+    assert s.miss_causes == {"HZS-811-00-02": "not_on_drawing", "PT-300-09-08": "on_drawing",
+                             "XS-811-05-02": "on_drawing"}
