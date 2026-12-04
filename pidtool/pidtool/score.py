@@ -16,6 +16,7 @@ Input files are CSV so estimators can prepare answer keys in Excel.
 from __future__ import annotations
 
 import csv
+import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,6 +35,7 @@ class ClassScore:
     matched: int
     missed: list[str] = field(default_factory=list)
     extra: list[str] = field(default_factory=list)
+    out_of_scope: list[str] = field(default_factory=list)   # tag types the key does not cover
 
     @property
     def precision(self) -> float:
@@ -87,10 +89,30 @@ def load_predicted_tags(path: str | Path) -> dict[str, tuple[str, str]]:
     return read_tag_csv(p)
 
 
+_PREFIX = re.compile(r"^[A-Z]+")
+
+
+def tag_prefix(tag: str) -> str:
+    m = _PREFIX.match(tag.upper())
+    return m.group(0) if m else ""
+
+
 def score_tags(truth: dict[str, tuple[str, str]], pred: dict[str, tuple[str, str]],
-               classes: list[str] | None = None) -> TagScore:
+               classes: list[str] | None = None, scope_by_prefix: bool = True) -> TagScore:
+    """Set match on normalized keys.
+
+    scope_by_prefix: an extra tag whose letter prefix (HV, STR, TAHH ...) never occurs in the
+    answer key is a type the key does not cover (for example hand valves when the key is the
+    instrument index). Such tags are listed as out of scope and left out of precision, so
+    precision measures false reads, not gaps in the answer key. They are still reported.
+    """
     if classes is None:
         classes = sorted({c for _, c in truth.values()})
+    key_prefixes = {tag_prefix(t) for t, _ in truth.values()}
+
+    def in_scope(k: str) -> bool:
+        return not scope_by_prefix or tag_prefix(pred[k][0]) in key_prefixes
+
     by_class: dict[str, ClassScore] = {}
     for cls in classes:
         t_keys = {k for k, (_, c) in truth.items() if c == cls}
@@ -98,18 +120,24 @@ def score_tags(truth: dict[str, tuple[str, str]], pred: dict[str, tuple[str, str
         # for its truth class, and the mismatch is reported separately.
         p_keys_cls = {k for k, (_, c) in pred.items() if c == cls}
         matched = t_keys & set(pred)
-        extra = p_keys_cls - set(truth)
+        extra_all = p_keys_cls - set(truth)
+        extra = {k for k in extra_all if in_scope(k)}
         by_class[cls] = ClassScore(
             tag_class=cls, truth=len(t_keys), predicted=len(matched) + len(extra),
             matched=len(matched),
             missed=sorted(truth[k][0] for k in t_keys - matched),
             extra=sorted(pred[k][0] for k in extra),
+            out_of_scope=sorted(pred[k][0] for k in extra_all - extra),
         )
     t_all, p_all = set(truth), set(pred)
+    extra_all = p_all - t_all
+    extra = {k for k in extra_all if in_scope(k)}
     overall = ClassScore(
-        tag_class="all", truth=len(t_all), predicted=len(p_all), matched=len(t_all & p_all),
+        tag_class="all", truth=len(t_all), predicted=len(t_all & p_all) + len(extra),
+        matched=len(t_all & p_all),
         missed=sorted(truth[k][0] for k in t_all - p_all),
-        extra=sorted(pred[k][0] for k in p_all - t_all),
+        extra=sorted(pred[k][0] for k in extra),
+        out_of_scope=sorted(pred[k][0] for k in extra_all - extra),
     )
     mismatches = sorted(
         (truth[k][0], truth[k][1], pred[k][1])
@@ -179,13 +207,22 @@ def _pct(x: float) -> str:
 
 def tag_report_md(s: TagScore, title: str = "Tag extraction score", max_list: int = 50) -> str:
     lines = [f"# {title}", "",
-             "| Class | In answer key | Found by tool | Correct | Precision | Recall | F1 |",
-             "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+             "| Class | In answer key | Found by tool | Correct | Precision | Recall | F1 | Outside key scope |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
     for c in list(s.by_class.values()) + [s.overall]:
         lines.append(f"| {c.tag_class} | {c.truth} | {c.predicted} | {c.matched} | "
-                     f"{_pct(c.precision)} | {_pct(c.recall)} | {_pct(c.f1)} |")
+                     f"{_pct(c.precision)} | {_pct(c.recall)} | {_pct(c.f1)} | {len(c.out_of_scope)} |")
     lines += ["", "Precision = share of tags found by the tool that are real. "
-              "Recall = share of real tags the tool found.", ""]
+              "Recall = share of real tags the tool found.",
+              "Outside key scope = tags of a type that never appears in the answer key (for example "
+              "hand valves when the key is the instrument index). They are not counted in precision "
+              "because the key cannot confirm or reject them. Add a list for that type to score them.", ""]
+    if s.overall.out_of_scope:
+        by_p: dict[str, int] = defaultdict(int)
+        for t in s.overall.out_of_scope:
+            by_p[tag_prefix(t) or "(no prefix)"] += 1
+        lines += [f"## Outside key scope ({len(s.overall.out_of_scope)}), by prefix", "",
+                  ", ".join(f"{p}: {n}" for p, n in sorted(by_p.items(), key=lambda x: -x[1])), ""]
     if s.overall.missed:
         lines += [f"## Missed ({len(s.overall.missed)})", "", ", ".join(s.overall.missed[:max_list])
                   + (" ..." if len(s.overall.missed) > max_list else ""), ""]
@@ -232,5 +269,7 @@ def write_tag_detail_csv(s: TagScore, path: str | Path) -> None:
             w.writerow([t, "missed"])
         for t in s.overall.extra:
             w.writerow([t, "extra"])
+        for t in s.overall.out_of_scope:
+            w.writerow([t, "outside key scope"])
         for t, a, b in s.class_mismatches:
             w.writerow([t, f"class {a} -> {b}"])

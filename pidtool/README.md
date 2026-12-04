@@ -92,6 +92,10 @@ Prepared by Estimating from the final project documents, in Excel, saved as CSV.
   way in the answer key and the tool output (for example `6" PIPE A1A`, unit `m`).
 * `conventions.example.json`: tagging rules. Copy and edit per client or project.
 
+Extra tags of a type that never appears in the answer key (for example hand valves, strainers
+or DCS alarms when the key is the instrument index) are listed as "outside key scope" and left
+out of precision. Use `score-tags --all-types` to count them anyway.
+
 ## Results so far (synthetic sheets only)
 
 | Test | Result |

@@ -17,8 +17,23 @@ _DASHES = "‐‑‒–—―−­"
 _INCH_MARKS = "″“”ʺˮ"
 
 
+_ACAD_SPECIAL = {"C": "\u00d8", "D": "\u00b0", "P": "\u00b1"}
+
+
+def strip_acad_codes(s: str) -> str:
+    """Remove AutoCAD TEXT control codes: %%U / %%O / %%K (underline, overline, strike
+    toggles) are dropped, %%C %%D %%P become the diameter, degree and plus-minus signs,
+    %%nnn becomes the character with that code, and %%% becomes %."""
+    s = re.sub(r"%%(\d{3})", lambda m: chr(int(m.group(1))), s)
+    s = re.sub(r"%%[UuOoKk]", "", s)
+    s = re.sub(r"%%([CcDdPp])", lambda m: _ACAD_SPECIAL[m.group(1).upper()], s)
+    return s.replace("%%%", "%")
+
+
 def clean_text(s: str) -> str:
-    """Uppercase and unify dash and inch-mark characters; collapse whitespace."""
+    """Strip CAD control codes, uppercase, unify dash and inch-mark characters, collapse
+    whitespace."""
+    s = strip_acad_codes(s)
     for ch in _DASHES:
         s = s.replace(ch, "-")
     for ch in _INCH_MARKS:

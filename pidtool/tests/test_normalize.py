@@ -60,3 +60,24 @@ def test_project_conventions_override():
 
 def test_normalize_key():
     assert normalize_key("FT 1001") == normalize_key("FT-1001") == normalize_key("ft1001")
+
+
+def test_autocad_control_codes_stripped():
+    from pidtool.conventions import clean_text
+    assert clean_text("%%UTK-100-05") == "TK-100-05"
+    assert clean_text("%%uP-801%%u") == "P-801"
+    assert clean_text("%%C150") == "Ø150"
+
+
+def test_three_row_instrument_bubble():
+    """PT / 30001 / 04 stacked in one bubble reads as PT-30001-04, not PT-30001."""
+    from pidtool.conventions import Conventions
+    from pidtool.extract.text_candidates import Word, tags_from_words
+    from pidtool.normalize import TagParser
+    parser = TagParser(Conventions(loop_number_regex=r"\d{3,6}[A-Z]?(?:-\d{2})?"))
+    h = 2.5
+    words = [Word("PT", 0.0, 0.0, 3.0, h), Word("30001", -1.5, 3.0, 6.0, 3.0 + h),
+             Word("04", 0.0, 6.0, 3.0, 6.0 + h),
+             Word("FT", 50.0, 0.0, 53.0, h), Word("1001", 49.0, 3.0, 54.0, 3.0 + h)]   # two-row bubble
+    got = sorted(t.tag_number for t in tags_from_words(words, parser, "d", 1, "t"))
+    assert got == ["FT-1001", "PT-30001-04"]

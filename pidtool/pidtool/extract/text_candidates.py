@@ -18,6 +18,7 @@ from ..normalize import TagParser, normalize_key
 
 _LETTERS = re.compile(r"^[A-Z]{1,5}$")
 _LOOP = re.compile(r"^\d{1,3}-?\d{2,6}[A-Z]?$|^\d{3,6}[A-Z]?$")
+_SUFFIX = re.compile(r"^\d{1,3}[A-Z]?$|^[A-Z]$")
 
 
 @dataclass
@@ -41,24 +42,44 @@ def _bbox(ws: list[Word]) -> tuple[float, float, float, float]:
     return (min(w.x0 for w in ws), min(w.top for w in ws), max(w.x1 for w in ws), max(w.bottom for w in ws))
 
 
-def _stacked_pairs(words: list[Word]) -> list[tuple[str, list[Word]]]:
-    """Letters directly above a loop number, as inside an instrument bubble."""
+def _below(a: Word, pool: list[Word]) -> Word | None:
+    """The word in `pool` directly under `a`, centred on it, nearest first."""
+    best, best_gap = None, None
+    for b in pool:
+        if b is a:
+            continue
+        gap = b.top - a.bottom
+        if gap < -0.3 * a.h or gap > 1.2 * max(a.h, b.h):
+            continue
+        if abs(a.cx - b.cx) > 0.6 * max(a.x1 - a.x0, b.x1 - b.x0, a.h):
+            continue
+        if best is None or gap < best_gap:
+            best, best_gap = b, gap
+    return best
+
+
+def _stacked(words: list[Word]) -> list[tuple[str, list[Word], float]]:
+    """Instrument bubble text: function letters above a loop number, optionally with a
+    third row (suffix or sequence, e.g. PT / 30001 / 04). The three-row reading is offered
+    first; if the project rules reject it, the two-row reading is still tried."""
     letters = [w for w in words if _LETTERS.match(w.text)]
     loops = [w for w in words if _LOOP.match(w.text)]
+    suffixes = [w for w in words if _SUFFIX.match(w.text)]
     out = []
     for a in letters:
-        best, best_gap = None, None
-        for b in loops:
-            gap = b.top - a.bottom
-            if gap < -0.3 * a.h or gap > 1.2 * max(a.h, b.h):
-                continue
-            if abs(a.cx - b.cx) > 0.6 * max(a.x1 - a.x0, b.x1 - b.x0, a.h):
-                continue
-            if best is None or gap < best_gap:
-                best, best_gap = b, gap
-        if best is not None:
-            out.append((f"{a.text}-{best.text}", [a, best]))
+        b = _below(a, loops)
+        if b is None:
+            continue
+        c = _below(b, suffixes)
+        if c is not None:
+            out.append((f"{a.text}-{b.text}-{c.text}", [a, b, c], 0.95))
+        out.append((f"{a.text}-{b.text}", [a, b], 0.9))
     return out
+
+
+def _stacked_pairs(words: list[Word]) -> list[tuple[str, list[Word]]]:
+    """Two-row bubbles only (kept for callers and tests)."""
+    return [(t, ws) for t, ws, conf in _stacked(words) if len(ws) == 2]
 
 
 def _horizontal_runs(words: list[Word], max_words: int = 4) -> list[tuple[str, list[Word]]]:
@@ -88,7 +109,7 @@ def tags_from_words(words: list[Word], parser: TagParser, document: str, sheet: 
     """Return one Tag per distinct tag found on the sheet (first occurrence kept, count recorded)."""
     words = [w for w in words if w.text.strip()]
     candidates: list[tuple[str, list[Word], float]] = [(w.text, [w], 1.0) for w in words]
-    candidates += [(t, ws, 0.9) for t, ws in _stacked_pairs(words)]
+    candidates += _stacked(words)
     candidates += [(t, ws, 0.8) for t, ws in _horizontal_runs(words)]
 
     found: dict[str, Tag] = {}
