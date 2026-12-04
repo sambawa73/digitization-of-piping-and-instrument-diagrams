@@ -54,3 +54,16 @@ def test_scope_can_be_disabled():
     pred = _tags(("FT-1001", "instrument"), ("HV-0001", "valve"))
     assert sc.score_tags(truth, pred).overall.precision == 1.0
     assert sc.score_tags(truth, pred, scope_by_prefix=False).overall.precision == 0.5
+
+
+def test_line_size_spec_difference_is_a_discrepancy_not_a_miss():
+    truth = _tags(('L-800-19-2"-(H-3)', "line"), ('L-302-57-4"-A1A', "line"), ('6"-P-1001-A1A', "line"))
+    pred = _tags(('L-800-19-2"-(H-1)', "line"), ('L-302-57-3"-A1A', "line"), ('6"-P-1001-B2A', "line"),
+                 ('L-999-01-1"-A1A', "line"))
+    s = sc.score_tags(truth, pred)
+    assert s.overall.matched == 3 and s.overall.missed == []
+    assert s.overall.extra == ['L-999-01-1"-A1A']
+    assert ('L-800-19-2"-(H-3)', 'L-800-19-2"-(H-1)') in s.line_differs and len(s.line_differs) == 3
+    strict = sc.score_tags(truth, pred, line_base_match=False)
+    assert strict.overall.matched == 0 and not strict.line_differs
+    assert sc.line_base('L-800-19-2"-(H-3)') == sc.line_base('L-800-19-3"-A1A')

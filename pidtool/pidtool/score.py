@@ -36,6 +36,7 @@ class ClassScore:
     missed: list[str] = field(default_factory=list)
     extra: list[str] = field(default_factory=list)
     out_of_scope: list[str] = field(default_factory=list)   # tag types the key does not cover
+    differs: list[tuple[str, str]] = field(default_factory=list)  # (key tag, drawing tag): same line, size/spec differ
 
     @property
     def precision(self) -> float:
@@ -56,6 +57,7 @@ class TagScore:
     by_class: dict[str, ClassScore]
     overall: ClassScore
     class_mismatches: list[tuple[str, str, str]]  # tag, truth class, predicted class
+    line_differs: list[tuple[str, str]] = field(default_factory=list)
 
 
 def read_tag_csv(path: str | Path, parser: TagParser | None = None) -> dict[str, tuple[str, str]]:
@@ -97,8 +99,44 @@ def tag_prefix(tag: str) -> str:
     return m.group(0) if m else ""
 
 
+_SIZE = re.compile(r'\d+(?:\.\d+)?(?:-\d/\d)?"')
+
+
+def line_base(tag: str) -> str | None:
+    """Line identity without size and spec: L-800-19-2"-(H-3) -> L800 19, 6"-P-1001-A1A -> P1001.
+    None if the tag has no size token."""
+    t = tag.upper()
+    m = _SIZE.search(t)
+    if not m:
+        return None
+    if m.start() > 0:
+        base = t[:m.start()]
+    else:
+        rest = t[m.end():].strip("-").split("-")
+        base = "-".join(rest[:-1]) if len(rest) > 1 else ""
+    k = normalize_key(base)
+    return k or None
+
+
+def _pair_line_differs(truth, pred, t_keys: set[str], p_keys: set[str]) -> list[tuple[str, str]]:
+    """Unmatched key lines and unmatched drawing lines with the same base number."""
+    by_base: dict[str, list[str]] = defaultdict(list)
+    for k in sorted(p_keys):
+        b = line_base(pred[k][0])
+        if b:
+            by_base[b].append(k)
+    pairs = []
+    for k in sorted(t_keys):
+        b = line_base(truth[k][0])
+        if b and by_base.get(b):
+            pk = by_base[b].pop(0)
+            pairs.append((k, pk))
+    return pairs
+
+
 def score_tags(truth: dict[str, tuple[str, str]], pred: dict[str, tuple[str, str]],
-               classes: list[str] | None = None, scope_by_prefix: bool = True) -> TagScore:
+               classes: list[str] | None = None, scope_by_prefix: bool = True,
+               line_base_match: bool = True) -> TagScore:
     """Set match on normalized keys.
 
     scope_by_prefix: an extra tag whose letter prefix (HV, STR, TAHH ...) never occurs in the
@@ -109,6 +147,20 @@ def score_tags(truth: dict[str, tuple[str, str]], pred: dict[str, tuple[str, str
     if classes is None:
         classes = sorted({c for _, c in truth.values()})
     key_prefixes = {tag_prefix(t) for t, _ in truth.values()}
+
+    # Same line number, different size or spec: the tool read the drawing; the drawing and the
+    # line list disagree. Count as found, list as a document discrepancy.
+    line_differs: list[tuple[str, str]] = []
+    if line_base_match:
+        t_lines = {k for k, (_, c) in truth.items() if c == "line" and k not in pred}
+        p_lines = {k for k, (_, c) in pred.items() if c == "line" and k not in truth}
+        pairs = _pair_line_differs(truth, pred, t_lines, p_lines)
+        if pairs:
+            pred = dict(pred)
+            for tk, pk in pairs:
+                line_differs.append((truth[tk][0], pred[pk][0]))
+                del pred[pk]
+                pred[tk] = (truth[tk][0], "line")
 
     def in_scope(k: str) -> bool:
         return not scope_by_prefix or tag_prefix(pred[k][0]) in key_prefixes
@@ -143,7 +195,8 @@ def score_tags(truth: dict[str, tuple[str, str]], pred: dict[str, tuple[str, str
         (truth[k][0], truth[k][1], pred[k][1])
         for k in t_all & p_all if truth[k][1] != pred[k][1]
     )
-    return TagScore(by_class=by_class, overall=overall, class_mismatches=mismatches)
+    return TagScore(by_class=by_class, overall=overall, class_mismatches=mismatches,
+                    line_differs=sorted(line_differs))
 
 
 # ---------------------------------------------------------------- quantity scoring
@@ -223,6 +276,13 @@ def tag_report_md(s: TagScore, title: str = "Tag extraction score", max_list: in
             by_p[tag_prefix(t) or "(no prefix)"] += 1
         lines += [f"## Outside key scope ({len(s.overall.out_of_scope)}), by prefix", "",
                   ", ".join(f"{p}: {n}" for p, n in sorted(by_p.items(), key=lambda x: -x[1])), ""]
+    if s.line_differs:
+        lines += [f"## Lines found, size or spec differs from the key ({len(s.line_differs)})", "",
+                  "Counted as found: the tool read the drawing correctly, and the drawing and the "
+                  "line list disagree. Review these as document discrepancies.", "",
+                  "| Answer key | Drawing |", "| --- | --- |"]
+        lines += [f"| {a} | {b} |" for a, b in s.line_differs[:max_list]]
+        lines.append("")
     if s.overall.missed:
         lines += [f"## Missed ({len(s.overall.missed)})", "", ", ".join(s.overall.missed[:max_list])
                   + (" ..." if len(s.overall.missed) > max_list else ""), ""]
@@ -273,3 +333,5 @@ def write_tag_detail_csv(s: TagScore, path: str | Path) -> None:
             w.writerow([t, "outside key scope"])
         for t, a, b in s.class_mismatches:
             w.writerow([t, f"class {a} -> {b}"])
+        for a, b in s.line_differs:
+            w.writerow([a, f"size/spec differs: drawing reads {b}"])

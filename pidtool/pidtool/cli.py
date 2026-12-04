@@ -62,7 +62,8 @@ def cmd_extract(a) -> int:
 def cmd_score_tags(a) -> int:
     truth = sc.read_tag_csv(a.truth)
     pred = sc.load_predicted_tags(a.pred)
-    s = sc.score_tags(truth, pred, scope_by_prefix=not a.all_types)
+    s = sc.score_tags(truth, pred, scope_by_prefix=not a.all_types,
+                      line_base_match=not a.strict_lines)
     md = sc.tag_report_md(s, title=a.title)
     if a.report:
         Path(a.report).write_text(md, encoding="utf-8")
@@ -161,6 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--title", default="Tag extraction score")
     p.add_argument("--all-types", action="store_true",
                    help="count every extra tag against precision, even types the key does not cover")
+    p.add_argument("--strict-lines", action="store_true",
+                   help="a line whose size or spec differs from the key counts as missed and extra")
     p.set_defaults(fn=cmd_score_tags)
 
     p = sub.add_parser("score-qty", help="score quantities against answer key")
