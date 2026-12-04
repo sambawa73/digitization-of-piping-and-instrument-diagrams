@@ -4,9 +4,15 @@ Units: DXF coordinates are converted to metres from the $INSUNITS header, unless
 configuration sets `drawing_unit_m` (needed when $INSUNITS is 0, i.e. unitless).
 
 Locations: every TEXT, MTEXT and block attribute value is indexed by its normalized text, so
-any tag named in the route list can be found where it is written on the plot plan. Point
-locations can also be supplied in a CSV (tag, x, y in drawing units) and take precedence,
-for items that are not labelled on the drawing.
+any tag named in the route list can be found where it is written on the plot plan. Text is
+searched in this order, first hit wins:
+  1. model space text and block attributes;
+  2. text and attributes inside blocks, including nested blocks (transformed to model space);
+  3. paper space text that lies inside a viewport, mapped through that viewport to model
+     space (tags are often written on the sheet layout, not in the model);
+Point locations can also be supplied in a CSV (tag, x, y in drawing units) and override all
+of the above, for items that are not labelled on the drawing. The source of every location is
+recorded so the reviewer can see which tags came from paper space.
 """
 
 from __future__ import annotations
@@ -33,6 +39,13 @@ class PlotPlan:
     networks: dict[str, RouteNetwork]
     locations: dict[str, tuple[str, Point]]   # key -> (text as written, point in metres)
     duplicates: dict[str, int]                # key -> times the text appears (ambiguous ends)
+    sources: dict[str, str] | None = None     # key -> model | block | paper | csv
+
+    def source_counts(self) -> dict[str, int]:
+        out: dict[str, int] = {}
+        for v in (self.sources or {}).values():
+            out[v] = out.get(v, 0) + 1
+        return out
 
     def locate(self, tag: str) -> Point | None:
         hit = self.locations.get(normalize_key(tag))
@@ -89,31 +102,90 @@ def load_plot_plan(path: str | Path, config: RouteConfig, locations_csv: str | P
                 lines[name].extend(_lines_of(e, unit_m))
 
     locations: dict[str, tuple[str, Point]] = {}
-    counts: dict[str, int] = {}
+    sources: dict[str, str] = {}
+    counts: dict[str, dict[str, int]] = {}    # source -> key -> occurrences
 
-    def add(text: str, p: Point | None):
-        if p is None:
+    def add(text: str, p: Point | None, source: str):
+        if p is None or not text:
             return
         text = clean_text(text)
         if not text:
             return
         k = normalize_key(text)
-        counts[k] = counts.get(k, 0) + 1
-        locations.setdefault(k, (text, Point(p.x * unit_m, p.y * unit_m)))
+        c = counts.setdefault(source, {})
+        c[k] = c.get(k, 0) + 1
+        if k not in locations:
+            locations[k] = (text, Point(p.x * unit_m, p.y * unit_m))
+            sources[k] = source
 
+    def text_of(e) -> str:
+        return e.plain_text() if e.dxftype() == "MTEXT" else e.dxf.text
+
+    # 1. model space
     for e in msp.query("TEXT MTEXT"):
-        add(e.plain_text() if e.dxftype() == "MTEXT" else e.dxf.text, _text_point(e))
+        add(text_of(e), _text_point(e), "model")
     for ins in msp.query("INSERT"):
         for att in ins.attribs:
-            add(att.dxf.text, Point(ins.dxf.insert.x, ins.dxf.insert.y))
+            add(att.dxf.text, Point(ins.dxf.insert.x, ins.dxf.insert.y), "model")
+
+    # 2. inside blocks (nested), already transformed to model space by ezdxf
+    def walk(ins, depth: int):
+        if depth > 4:
+            return
+        try:
+            parts = list(ins.virtual_entities())
+        except Exception:
+            return
+        for v in parts:
+            t = v.dxftype()
+            if t in ("TEXT", "MTEXT"):
+                add(text_of(v), _text_point(v), "block")
+            elif t == "INSERT":
+                for att in v.attribs:
+                    add(att.dxf.text, Point(v.dxf.insert.x, v.dxf.insert.y), "block")
+                walk(v, depth + 1)
+    for ins in msp.query("INSERT"):
+        walk(ins, 0)
+
+    # 3. paper space text inside a viewport, mapped to model space
+    for layout in doc.layouts:
+        if layout.is_modelspace:
+            continue
+        vps = []
+        for vp in layout.query("VIEWPORT"):
+            if vp.dxf.get("id", 2) == 1 or vp.dxf.get("height", 0) <= 0:
+                continue                          # id 1 is the sheet itself, not a model window
+            try:
+                inv = vp.get_transformation_matrix().copy()
+                inv.inverse()
+            except Exception:
+                continue
+            c, w, h = vp.dxf.center, vp.dxf.width / 2, vp.dxf.height / 2
+            vps.append((c.x - w, c.y - h, c.x + w, c.y + h, inv))
+        if not vps:
+            continue
+        for e in layout.query("TEXT MTEXT"):
+            p = _text_point(e)
+            if p is None:
+                continue
+            for x0, y0, x1, y1, inv in vps:
+                if x0 <= p.x <= x1 and y0 <= p.y <= y1:
+                    m = inv.transform((p.x, p.y, 0))
+                    add(text_of(e), Point(m.x, m.y), "paper")
+                    break
 
     if locations_csv:
         with open(locations_csv, newline="", encoding="utf-8-sig") as f:
             for row in csv.DictReader(f):
                 k = normalize_key(row["tag"])
                 locations[k] = (row["tag"], Point(float(row["x"]) * unit_m, float(row["y"]) * unit_m))
-                counts[k] = 1
+                sources[k] = "csv"
+                for c in counts.values():
+                    c.pop(k, None)
 
     networks = {n: RouteNetwork(n, ls, config.snap_tolerance_m) for n, ls in lines.items()}
+    # a tag is ambiguous if written more than once in the source its location came from
+    dups = {k: counts[src][k] for k, src in sources.items()
+            if src in counts and counts[src].get(k, 0) > 1}
     return PlotPlan(unit_m=unit_m, networks=networks, locations=locations,
-                    duplicates={k: c for k, c in counts.items() if c > 1})
+                    duplicates=dups, sources=sources)

@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import networkx as nx
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, MultiLineString, Point
 from shapely.ops import nearest_points, unary_union
 from shapely.strtree import STRtree
 
@@ -73,6 +73,7 @@ class Diagnostics:
     components: int
     dead_ends: int
     bridges: list[Bridge] = field(default_factory=list)
+    part_gaps_m: list[float] = field(default_factory=list)   # per part: distance to nearest other part
 
 
 def _key(x: float, y: float) -> tuple[float, float]:
@@ -128,6 +129,7 @@ class RouteNetwork:
     def diagnostics(self) -> Diagnostics:
         g = self._graph([])[0]
         return Diagnostics(
+            part_gaps_m=self._part_gaps(g),
             network=self.name,
             total_length_m=round(sum(s.length for s in self.segments), 3),
             segments=len(self.segments),
@@ -135,6 +137,22 @@ class RouteNetwork:
             dead_ends=sum(1 for _, d in g.degree() if d == 1),
             bridges=self.bridges,
         )
+
+    def _part_gaps(self, g) -> list[float]:
+        """For each separate part, the distance to the nearest other part (sorted). Tells the
+        reviewer whether parts are near-misses (raise snap tolerance) or truly separate."""
+        comps = list(nx.connected_components(g))
+        if len(comps) < 2:
+            return []
+        geoms = [MultiLineString([[(a[0], a[1]), (b[0], b[1])] for a, b in g.subgraph(c).edges()]) for c in comps]
+        tree = STRtree(geoms)
+        gaps = []
+        for i, geo in enumerate(geoms):
+            best = min((geo.distance(geoms[j]) for j in tree.query(geo.buffer(50.0)) if j != i), default=None)
+            if best is None:
+                best = min(geo.distance(o) for j, o in enumerate(geoms) if j != i)
+            gaps.append(round(best, 3))
+        return sorted(gaps)
 
     def _graph(self, points: list[Point]):
         """Graph of the network with each point attached at its nearest network position.
@@ -305,6 +323,14 @@ def report_md(results: list[RouteResult], diags: list[Diagnostics], configs: dic
     for d in diags:
         big = max((b.length_m for b in d.bridges), default=0.0)
         L.append(f"| {d.network} | {d.total_length_m:,.1f} | {d.segments} | {d.components} | {d.dead_ends} | {len(d.bridges)} | {big:.2f} |")
+    for d in diags:
+        if d.part_gaps_m:
+            g = d.part_gaps_m
+            def within(x): return sum(1 for v in g if v <= x)
+            L += ["", f"{d.network}: {len(g)} parts. Distance from each part to its nearest neighbour: "
+                  f"within 0.5 m: {within(0.5)}, 1 m: {within(1)}, 2 m: {within(2)}, 5 m: {within(5)}, "
+                  f"more than 5 m: {len(g) - within(5)}. Largest: {g[-1]:,.2f} m. "
+                  "If most parts sit within a small distance, raise snap_tolerance_m to that distance and re-run."]
     L += ["", "More than one separate part means routes cannot cross between them: check the drawing for missing links.", "",
           "## Allowances applied", "", "| Network | Vertical per end (m) | Termination per end (m) | Wastage | Branch limit (m) |",
           "| --- | ---: | ---: | ---: | ---: |"]

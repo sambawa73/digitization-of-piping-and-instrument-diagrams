@@ -100,6 +100,12 @@ def cmd_route(a) -> int:
     write_results_csv(results, out / "routes_measured.csv")
     write_mto_csv(results, out / "routes_mto.csv")
     md = report_md(results, [n.diagnostics() for n in plan.networks.values()], cfg.networks)
+    src = plan.source_counts()
+    md += ("\n## Where tags were found on the drawing\n\n"
+           + ", ".join(f"{k}: {v}" for k, v in sorted(src.items()))
+           + "\n\nmodel = model space, block = inside blocks, paper = sheet layout mapped through its "
+             "viewport, csv = locations file. Check a few paper-space ends by hand: a label placed "
+             "beside the item rather than on it shifts the branch length.\n")
     (out / "routes_report.md").write_text(md, encoding="utf-8")
     print(md)
     return 0

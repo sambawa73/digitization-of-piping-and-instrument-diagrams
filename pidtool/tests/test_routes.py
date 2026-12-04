@@ -89,3 +89,44 @@ def test_mto_feeds_quantity_scoring(tmp_path):
     s = sc.score_quantities(sc.read_qty_csv(tmp_path / "key.csv"), sc.read_qty_csv(tmp_path / "tool.csv"), 0.05)
     assert [r.item_key for r in s.under()] == ['8" PIPE A1A']
     assert len(s.within()) == 3
+
+
+def test_tags_from_paper_space_and_nested_blocks(tmp_path):
+    """Tank tag written only on the sheet layout (scaled, offset viewport) and a JB tag
+    inside a nested block must both be located in model space."""
+    import ezdxf
+    doc = ezdxf.new(units=6)
+    msp = doc.modelspace()
+    msp.add_line((0, 0), (200, 0), dxfattribs={"layer": "E-TRENCH"})
+    inner = doc.blocks.new("JB_LABEL")
+    inner.add_text("JB-501", dxfattribs={"insert": (0, 2), "height": 0.5})
+    outer = doc.blocks.new("JB_SYMBOL")
+    outer.add_circle((0, 0), 1)
+    outer.add_blockref("JB_LABEL", (0, 0))
+    msp.add_blockref("JB_SYMBOL", (150, 8))           # JB-501 text lands at (150, 10)
+    ps = doc.layouts.get("Layout1")
+    # viewport: paper centre (100, 100), 200 x 100 paper units, showing model centre (100, 0)
+    # at 1 paper unit = 0.5 m (view height 50 m over 100 paper units)
+    ps.add_viewport(center=(100, 100), size=(200, 100), view_center_point=(100, 0), view_height=50)
+    ps.add_text("TK-201", dxfattribs={"insert": (40, 120), "height": 2.5})   # -> model (70, 10)
+    ps.add_text("DWG-TITLE", dxfattribs={"insert": (300, 10), "height": 2.5})  # outside viewport
+    doc.saveas(tmp_path / "pp.dxf")
+    (tmp_path / "cfg.json").write_text(json.dumps(
+        {"snap_tolerance_m": 0.5, "networks": {"cable": {"layers": ["E-TRENCH"]}}}))
+    cfg = RouteConfig.load(tmp_path / "cfg.json")
+    plan = load_plot_plan(tmp_path / "pp.dxf", cfg)
+    tk, jb = plan.locate("TK-201"), plan.locate("JB-501")
+    assert tk is not None and (round(tk.x, 3), round(tk.y, 3)) == (70.0, 10.0)
+    assert jb is not None and (round(jb.x, 3), round(jb.y, 3)) == (150.0, 10.0)
+    assert plan.locate("DWG-TITLE") is None
+    assert plan.sources[next(k for k in plan.sources if "TK" in k)] == "paper"
+    r = measure_routes([RouteRequest("C", "TK-201", "JB-501", "cable", "X")],
+                       plan.networks, cfg.networks, plan.locate)[0]
+    assert r.status == "ok" and r.network_m == pytest.approx(80.0) and r.branch_from_m == pytest.approx(10.0)
+
+
+def test_part_gap_diagnostics():
+    lines = [LineString([(0, 0), (10, 0)]), LineString([(11, 0), (20, 0)]), LineString([(100, 0), (110, 0)])]
+    d = RouteNetwork("tray", lines, 0.5).diagnostics()
+    assert d.components == 3
+    assert d.part_gaps_m == [1.0, 1.0, 80.0]
