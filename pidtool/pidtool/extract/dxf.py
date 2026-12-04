@@ -138,7 +138,7 @@ def extract_dxf(path: str | Path, parser: TagParser | None = None) -> Extraction
     for t in tags_from_words(words, parser, path.name, 1, method="dxf-text"):
         tags.setdefault(normalize_key(t.tag_number), t)
     result.tags = list(tags.values())
-    _attach_symbol_evidence(doc, msp, words, result.tags)
+    _attach_symbol_evidence(doc, msp, words, result.tags, result)
     result.symbol_counts = dict(sorted(blocks.items()))
     result.texts = sorted({w.text for w in words})
     result.words = [[w.text, round(w.x0, 2), round(w.top, 2), round(w.h, 3)] for w in words]
@@ -151,7 +151,7 @@ SYMBOL_RADIUS_H = 6.0     # search radius, in text heights, from tag centre to s
 SYMBOL_MAX_SIZE_H = 20.0  # blocks larger than this (title blocks, borders, legends) are not symbols
 
 
-def _attach_symbol_evidence(doc, msp, words: list[Word], tags: list[Tag]) -> None:
+def _attach_symbol_evidence(doc, msp, words: list[Word], tags: list[Tag], result=None) -> None:
     """Record, for each tag, the nearest drawn symbol (block insert) and its distance.
 
     A tag with a symbol beside it is supported by the drawing itself; a tag with none is
@@ -171,6 +171,8 @@ def _attach_symbol_evidence(doc, msp, words: list[Word], tags: list[Tag]) -> Non
     if not heights:
         return
     H = heights[len(heights) // 2]
+    if result is not None:
+        result.text_height = round(H, 4)
 
     size_cache: dict[str, float] = {}
 
@@ -196,6 +198,8 @@ def _attach_symbol_evidence(doc, msp, words: list[Word], tags: list[Tag]) -> Non
         p = ins.dxf.insert
         pts.append(Point(p.x, -p.y))      # same y-down frame as words and tag boxes
         names.append(ins.dxf.name)
+    if result is not None:
+        result.symbols = [[n, round(p.x, 2), round(p.y, 2)] for n, p in zip(names, pts)]
     if not pts:
         for t in tags:
             t.attributes.update(symbol="", symbol_dist="")

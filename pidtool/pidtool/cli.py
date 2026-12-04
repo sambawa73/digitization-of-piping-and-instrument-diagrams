@@ -4,6 +4,7 @@
   pidtool extract <drawing.pdf|.dxf> -o out.json    tags + integrity + symbol counts
   pidtool score-tags --truth key.csv --pred out.json [--report report.md]
   pidtool score-qty  --truth mto_key.csv --pred mto_tool.csv [--tolerance 0.05]
+  pidtool valves  out/*.json -o folder               valve take-off by type from symbols
   pidtool evidence out/*.json [--prefix HV NRV]      tags supported by a drawn symbol
   pidtool route   <plot_plan.dxf> --routes r.csv --config c.json -o folder
   pidtool demo    -o folder                         synthetic sheets + answer key + scores
@@ -110,6 +111,23 @@ def cmd_context(a) -> int:
                 break
         if not hits:
             print("  number not found in any drawing text")
+    return 0
+
+
+def cmd_valves(a) -> int:
+    from .valves import ValveConfig, report_md, valve_takeoff, write_by_document_csv, write_mto_csv
+    results = [ExtractionResult.load(p) for p in a.files]
+    if not any(r.symbols for r in results):
+        print("No symbol positions in these files. Re-run extract on DXF with this version.")
+        return 1
+    v = valve_takeoff(results, ValveConfig.load(a.config))
+    out = Path(a.output)
+    out.mkdir(parents=True, exist_ok=True)
+    write_mto_csv(v, out / "valves_mto.csv")
+    write_by_document_csv(v, out / "valves_by_document.csv")
+    md = report_md(v)
+    (out / "valves_report.md").write_text(md, encoding="utf-8")
+    print(md)
     return 0
 
 
@@ -228,6 +246,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--radius", type=float, default=5.0, help="in text heights")
     p.add_argument("--max-hits", type=int, default=5)
     p.set_defaults(fn=cmd_context)
+
+    p = sub.add_parser("valves", help="valve take-off by type from P&ID symbols")
+    p.add_argument("files", nargs="+", help="extraction JSON files (from DXF)")
+    p.add_argument("--config", help="valve configuration JSON (symbol_types, radius_h ...)")
+    p.add_argument("-o", "--output", default="out/valves")
+    p.set_defaults(fn=cmd_valves)
 
     p = sub.add_parser("evidence", help="check extracted tags against symbols drawn beside them")
     p.add_argument("files", nargs="+", help="extraction JSON files (from DXF)")

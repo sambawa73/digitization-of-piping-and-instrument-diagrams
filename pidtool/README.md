@@ -54,6 +54,28 @@ pidtool --conventions project_conventions.json extract ...
 pidtool demo -o out/demo
 ```
 
+## Valve take-off from P&ID symbols (DXF)
+
+```bash
+pidtool extract sheet.dxf -o out/sheet.json      # once per DXF
+pidtool valves out/*.json -o out/valves [--config valves.json]
+```
+
+* Body type from the symbol block name (Vball, Vfly, Vgate, Vcheck, Y ...). Unnamed blocks
+  (A$C...) are typed from the tags drawn next to them (a block next to STR tags is a strainer);
+  every learned type is listed with its evidence.
+* Function from the nearest actuated tag (MOV, XEV, FCV ...): a butterfly body next to an MOV
+  tag is `MOV BUTTERFLY VALVE`; no such tag means `MANUAL`.
+* Tagged relief valves or strainers with no symbol drawn are counted from the tag, in a separate
+  "tag only" group.
+* The report opens with a drawing-set quality verdict (symbols named or not, tags present or
+  not, sheets unreadable), because tender drawing quality varies.
+* `valves_mto.csv` is in the quantity answer key format, so `score-qty` compares it with the
+  project's valve take-off. `valves.json` can fix a block's type (`"symbol_types": {"A$C24145FDB":
+  "STRAINER Y-TYPE"}`) or exclude it (empty type).
+
+Limits: counts per DXF file, not per sheet; no valve size yet; symbols nested in blocks not counted.
+
 ## Plot plan route measurement (piping and cable MTO)
 
 ```bash
