@@ -50,6 +50,11 @@ NAME_RULES: list[tuple[str, str]] = [
     (r"strainer", "STRAINER"),
 ]
 
+# block names that say the block is something else; never learned as a valve or actuator
+NOT_VALVE_NAMES = re.compile(
+    r"arrow|blind|spectacle|spade|spacer|reducer|flange|title|border|legend|pump|tank|nozzle|"
+    r"scada|bubble|instr|note|revision|north|weld|break|cont|offpage|off.?page|connector", re.I)
+
 # tag prefix -> body type it identifies (used to learn unnamed blocks and for tag-only counts)
 PREFIX_BODY: dict[str, str] = {
     "STR": "STRAINER", "NRV": "CHECK VALVE",
@@ -68,6 +73,9 @@ class ValveConfig:
     radius_h: float = 12.0          # tag-to-symbol search radius, in text heights
     learn_min_tags: int = 5         # a block needs this many nearby tags to be learned
     learn_min_share: float = 0.7    # and this share of them must have one prefix
+    learn_min_coverage: float = 0.5 # and at least this share of the block's instances must have
+                                    # such a tag nearby (stops a common block, e.g. a flow arrow
+                                    # that happens to sit near some TRV tags, being learned)
 
     @classmethod
     def load(cls, path: str | Path | None) -> "ValveConfig":
@@ -83,6 +91,9 @@ class Learned:
     prefix: str
     tags_near: int
     share: float
+    instances: int = 0
+    accepted: bool = True
+    reason: str = ""
 
 
 @dataclass
@@ -158,8 +169,18 @@ def build_type_map(results: list[ExtractionResult], cfg: ValveConfig) -> tuple[d
         if total < cfg.learn_min_tags or n / total < cfg.learn_min_share:
             continue
         t = PREFIX_BODY.get(prefix) or f"ACTUATOR ({prefix})"
+        inst = names[block]
+        coverage = n / inst if inst else 0.0
+        reason = ""
+        if NOT_VALVE_NAMES.search(block):
+            reason = "name says it is not a valve"
+        elif coverage < cfg.learn_min_coverage:
+            reason = f"only {n} of {inst} instances have a {prefix} tag nearby"
+        if reason:
+            learned.append(Learned(block, t, prefix, total, n / total, inst, False, reason))
+            continue
         type_map[block] = (t, "learned")
-        learned.append(Learned(block, t, prefix, total, n / total))
+        learned.append(Learned(block, t, prefix, total, n / total, inst))
     unmapped = Counter({n: c for n, c in names.items() if n not in type_map})
     return type_map, sorted(learned, key=lambda l: -l.tags_near), unmapped
 
@@ -224,7 +245,8 @@ def quality_summary(results: list[ExtractionResult], type_map: dict) -> dict:
     """How far the drawing set supports a symbol-based count. Tender sets vary from fully
     tagged CAD to scans; the report states which case this is before giving numbers."""
     sheets = [i for r in results for i in r.integrity]
-    ok = sum(1 for i in sheets if i.status == "vector_ok")
+    unreadable = ("raster", "empty", "text_as_outlines")
+    ok = sum(1 for i in sheets if i.status not in unreadable)
     syms = [s[0] for r in results for s in r.symbols]
     valve_syms = [n for n in syms if type_map.get(n, ("", ""))[0] and not type_map[n][0].startswith("ACTUATOR")]
     named = [n for n in valve_syms if type_map[n][1] in ("rule", "project")]
@@ -267,7 +289,8 @@ def report_md(v: ValveTakeoff) -> str:
     L = ["# Valve take-off from P&ID symbols", ""]
     if q:
         L += ["## Drawing set quality", "",
-              f"Files {q['files']}; sheets {q['sheets']}, of which readable as vector {q['sheets_vector_ok']}. "
+              f"Drawing files {q['files']}; pages or model spaces {q['sheets']}, of which readable {q['sheets_vector_ok']} "
+              "(a DXF holding several drawing sheets counts once). "
               f"Valve symbols {q['valve_symbols']} ({q['valve_symbols_named']} with a type in the block name); "
               f"valve tags {q['valve_tags']}.", "", f"**{q['verdict']}**", ""]
         if q["sheets_vector_ok"] < q["sheets"]:
@@ -287,9 +310,11 @@ def report_md(v: ValveTakeoff) -> str:
           "## Symbol types used", "", "| Block | Type | How |", "| --- | --- | --- |"]
     L += [f"| {b} | {t} | {how} |" for b, (t, how) in sorted(v.type_map.items(), key=lambda x: (x[1][1], x[0]))]
     if v.learned:
-        L += ["", "## Learned from nearby tags", "", "| Block | Type | Prefix | Tags nearby | Share |",
-              "| --- | --- | --- | ---: | ---: |"]
-        L += [f"| {l.block} | {l.body_type} | {l.prefix} | {l.tags_near} | {l.share:.0%} |" for l in v.learned]
+        L += ["", "## Learned from nearby tags", "",
+              "| Block | Type | Prefix | Tags nearby | Share | Instances | Used | Why not |",
+              "| --- | --- | --- | ---: | ---: | ---: | --- | --- |"]
+        L += [f"| {l.block} | {l.body_type} | {l.prefix} | {l.tags_near} | {l.share:.0%} | {l.instances} | "
+              f"{'yes' if l.accepted else 'no'} | {l.reason} |" for l in v.learned]
         L += ["", "Reject a learned type by adding the block to symbol_types in the valve configuration "
               "with an empty type.", ""]
     if v.unmapped:

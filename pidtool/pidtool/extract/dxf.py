@@ -131,6 +131,12 @@ def extract_dxf(path: str | Path, parser: TagParser | None = None) -> Extraction
         diag = math.hypot(max(xs) - min(xs), max(ys) - min(ys)) or 1.0
     else:
         diag = 1.0
+    # A DXF model space may hold many drawing sheets side by side, so its extents say nothing
+    # about one sheet. Scale the short-segment test by text height instead: a sheet diagonal is
+    # taken as at most 400 text heights (A1 at 2.5 mm text is about 1,000 mm, i.e. 400 heights).
+    hs = sorted(w.h for w in words)
+    if hs:
+        diag = min(diag, 400.0 * hs[len(hs) // 2])
     result.integrity.append(classify(path.name, 1, n_words=len(words), segment_lengths=seg,
                                      image_cover=0.0, diagonal=diag))
 
