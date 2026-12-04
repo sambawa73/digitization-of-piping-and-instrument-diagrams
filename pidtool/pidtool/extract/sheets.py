@@ -20,7 +20,7 @@ from dataclasses import dataclass
 MIN_W_H = 100.0      # frame width at least 100 text heights (A3 at 2.5 mm text is 168)
 MIN_H_H = 60.0
 ASPECT = (1.15, 3.0)  # landscape or portrait sheets, up to long roll formats
-_DRAWING_NO = re.compile(r"^[A-Z0-9]{2,}(?:[-_./ ][A-Z0-9]+){2,}$")
+_DRAWING_NO = re.compile(r"^[A-Z0-9]{2,}(?:[-_./][A-Z0-9]+){2,}$")
 
 
 @dataclass
@@ -125,16 +125,38 @@ def sheet_of(frames: list[Frame], x: float, y: float) -> int:
     return 0
 
 
-def sheet_label(frame: Frame, words) -> str:
-    """Longest drawing-number-like text in the bottom-right quarter of the frame."""
-    best = ""
+def _groups(t: str) -> list[str]:
+    return re.findall(r"\d+", t)
+
+
+def sheet_label(frame: Frame, words, hint: str = "") -> str:
+    """Drawing number of the sheet, from the title block corner (bottom-right of the frame).
+
+    Candidates are single tokens with no spaces and at least two number groups, so phrases such
+    as "STOP UNLOADING PUMP P-801-31" or "FROM/TO INJECTOR BLOCK UNIT-15" are not taken. The file
+    name (`hint`) usually holds the drawing number root (502-019): candidates sharing more of its
+    number groups win, then the share of digits, then length."""
+    hint_groups = _groups(hint)
+    best, best_key = "", None
     for w in words:
         cx, cy = (w.x0 + w.x1) / 2, (w.top + w.bottom) / 2
         if not (frame.contains(cx, cy) and cx >= frame.x0 + 0.55 * frame.w and cy >= frame.y0 + 0.7 * frame.h):
             continue
         t = w.text.strip()
-        if _DRAWING_NO.match(t) and any(c.isdigit() for c in t) and len(t) > len(best):
-            best = t
+        g = _groups(t)
+        if " " in t or len(g) < 2 or not _DRAWING_NO.match(t):
+            continue
+        shared = 0
+        for a, b in zip(hint_groups, g):            # leading number groups shared with the file name
+            if a.lstrip("0") != b.lstrip("0"):
+                break
+            shared += 1
+        if not shared:                              # or any shared group anywhere
+            shared = 0.5 * len(set(x.lstrip("0") for x in g) & set(x.lstrip("0") for x in hint_groups))
+        digits = sum(c.isdigit() for c in t) / len(t)
+        key = (shared, len(g), digits, len(t))
+        if best_key is None or key > best_key:
+            best, best_key = t, key
     return best
 
 

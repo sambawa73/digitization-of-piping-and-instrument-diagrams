@@ -63,6 +63,8 @@ PREFIX_BODY: dict[str, str] = {
 }
 # tag prefixes that give a valve its function (the body type still comes from the symbol)
 ACTUATED: set[str] = {"MOV", "XEV", "XV", "SDV", "ESDV", "FCV", "PCV", "LCV", "TCV", "HCV", "BDV", "ROV"}
+# control valves are bought by function and data sheet; the drawn body type is not the item
+CONTROL: set[str] = {"FCV", "PCV", "LCV", "TCV", "HCV", "FV", "PV", "LV", "TV"}
 NO_FUNCTION_TYPES = {"CHECK VALVE", "STRAINER", "STRAINER BASKET", "STRAINER Y-TYPE", "RELIEF VALVE",
                      "PRESSURE VACUUM RELIEF VALVE", "EMERGENCY RELIEF VALVE"}
 
@@ -76,6 +78,9 @@ class ValveConfig:
     learn_min_coverage: float = 0.5 # and at least this share of the block's instances must have
                                     # such a tag nearby (stops a common block, e.g. a flow arrow
                                     # that happens to sit near some TRV tags, being learned)
+    item_map: dict[str, str] = field(default_factory=dict)  # regex on item key -> project item key
+                                    # (e.g. {"KNIFE GATE VALVE$": "GATE VALVE"} where the legend
+                                    # draws gate valves with a knife-gate block)
 
     @classmethod
     def load(cls, path: str | Path | None) -> "ValveConfig":
@@ -223,14 +228,16 @@ def valve_takeoff(results: list[ExtractionResult], cfg: ValveConfig | None = Non
             i, _ = _nearest(x, y, bodies, r, taken)
             if i is None:
                 unclaimed.append((name(sh), tag))
-                tag_only.append((name(sh), f"{p} VALVE (no body symbol found)", 1))
+                key = f"{p} VALVE" if p in CONTROL else f"{p} VALVE (no body symbol found)"
+                tag_only.append((name(sh), key, 1))
                 continue
             taken.add(i)
             func[i] = p
         c: Counter = Counter()
         for i in body_ids:
             t = type_map[res.symbols[i][0]][0]
-            key = t if t in NO_FUNCTION_TYPES else f"{func.get(i, 'MANUAL')} {t}"
+            f_ = func.get(i, "MANUAL")
+            key = t if t in NO_FUNCTION_TYPES else (f"{f_} VALVE" if f_ in CONTROL else f"{f_} {t}")
             c[(name(_sym_sheet(res, i)), key)] += 1
         rows += [(d, k, n) for (d, k), n in sorted(c.items())]
         # special valves tagged but with no symbol of their type nearby (e.g. drawn as loose lines)
@@ -244,13 +251,22 @@ def valve_takeoff(results: list[ExtractionResult], cfg: ValveConfig | None = Non
             i, _ = _nearest(x, y, same, r)
             if i is None:
                 tag_only.append((name(sh), f"{want} (tag only, no symbol)", 1))
-    # merge tag-only rows per document and item
-    merged: Counter = Counter()
-    for doc, k, n in tag_only:
-        merged[(doc, k)] += n
-    tag_only = [(d, k, n) for (d, k), n in sorted(merged.items())]
+    rows, tag_only = _map_items(rows, cfg.item_map), _map_items(tag_only, cfg.item_map)
     return ValveTakeoff(rows, tag_only, type_map, learned, unmapped, unclaimed,
                         quality=quality_summary(results, type_map))
+
+
+def _map_items(rows, item_map: dict[str, str]):
+    """Rename item keys by the project's map (first matching regex), then merge per document."""
+    pats = [(re.compile(k), v) for k, v in item_map.items()]
+    merged: Counter = Counter()
+    for doc, k, n in rows:
+        for pat, v in pats:
+            if pat.search(k):
+                k = pat.sub(v, k)
+                break
+        merged[(doc, k)] += n
+    return [(d, k, n) for (d, k), n in sorted(merged.items())]
 
 
 def quality_summary(results: list[ExtractionResult], type_map: dict) -> dict:

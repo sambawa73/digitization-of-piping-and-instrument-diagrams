@@ -458,3 +458,96 @@ def write_tag_detail_csv(s: TagScore, path: str | Path) -> None:
             w.writerow([t, f"class {a} -> {b}"])
         for a, b in s.line_differs:
             w.writerow([a, f"size/spec differs: drawing reads {b}"])
+
+
+# ---------------------------------------------------------------- quantity scoring per document
+
+def _doc_key(name: str) -> str:
+    """Drawing number of a row's document: the sheet label in brackets if present
+    ("x.dxf [502-019-001]"), else the file name without extension; separators removed."""
+    import re as _re
+    m = _re.search(r"\[([^\]]+)\]\s*$", name)
+    base = m.group(1) if m else _re.sub(r"\.(dxf|pdf|dwg|json)$", "", name.strip(), flags=_re.I)
+    return _re.sub(r"[^A-Z0-9]", "", base.upper())
+
+
+def read_qty_by_document(path: str | Path) -> dict[str, dict[tuple[str, str], float]]:
+    """CSV with document, item_key, quantity and optional unit (default nos)."""
+    out: dict[str, dict[tuple[str, str], float]] = defaultdict(lambda: defaultdict(float))
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        for row in csv.DictReader(f):
+            unit = (row.get("unit") or "nos").strip().lower()
+            out[row["document"].strip()][(row["item_key"].strip().upper(), unit)] += float(row["quantity"] or 0)
+    return out
+
+
+@dataclass
+class DocQtyScore:
+    score: QtyScore                                  # items summed over the scored documents
+    per_doc: list[tuple[str, float, float]]          # document, key total, tool total (scored)
+    not_populated: list[tuple[str, float]]           # key document with zero quantity: tool total
+    not_in_key: list[tuple[str, float]]              # tool document with no key column: tool total
+    key_without_tool: list[tuple[str, float]]        # key document the tool has no rows for
+
+
+def score_quantities_by_document(truth_docs, pred_docs, tolerance: float = 0.05) -> DocQtyScore:
+    """Compare document by document. Key documents whose quantities are all zero are treated as
+    not populated (a working take-off often leaves sheets blank): they are listed with the tool's
+    count, not scored. The key itself is never changed."""
+    tkeys = {_doc_key(d): d for d in truth_docs}
+    match: dict[str, str] = {}                       # pred doc -> truth doc
+    for pd in pred_docs:
+        k = _doc_key(pd)
+        hit = tkeys.get(k) or next((tkeys[t] for t in tkeys if t and (k.endswith(t) or t.endswith(k))), None)
+        if hit:
+            match[pd] = hit
+    tool_by_truth: dict[str, dict] = defaultdict(lambda: defaultdict(float))
+    not_in_key = []
+    for pd, items in pred_docs.items():
+        if pd in match:
+            for k, n in items.items():
+                tool_by_truth[match[pd]][k] += n
+        else:
+            not_in_key.append((pd, sum(items.values())))
+    truth_sum, pred_sum = defaultdict(float), defaultdict(float)
+    per_doc, not_pop, key_only = [], [], []
+    for td, items in truth_docs.items():
+        tt = sum(items.values())
+        tool = tool_by_truth.get(td, {})
+        pt = sum(tool.values())
+        if tt == 0:
+            not_pop.append((td, pt))
+            continue
+        if not tool:
+            key_only.append((td, tt))
+        per_doc.append((td, tt, pt))
+        for k, n in items.items():
+            truth_sum[k] += n
+        for k, n in tool.items():
+            pred_sum[k] += n
+    return DocQtyScore(score_quantities(dict(truth_sum), dict(pred_sum), tolerance), per_doc,
+                       sorted(not_pop), sorted(not_in_key), sorted(key_only))
+
+
+def doc_qty_report_md(s: DocQtyScore, title: str = "Quantity score by document", worst: int = 15) -> str:
+    L = [qty_report_md(s.score, title), "",
+         f"Scored documents: {len(s.per_doc)}. Key documents with no quantities (not populated, not "
+         f"scored): {len(s.not_populated)}, where the tool counts "
+         f"{sum(n for _, n in s.not_populated):,.0f}. Tool documents with no key column: {len(s.not_in_key)}.", ""]
+    if s.per_doc:
+        rows = sorted(s.per_doc, key=lambda r: -abs(r[2] - r[1]))[:worst]
+        L += [f"## Largest differences by document (top {len(rows)})", "",
+              "| Document | Answer key | Tool | Difference |", "| --- | ---: | ---: | ---: |"]
+        L += [f"| {d} | {t:,.0f} | {p:,.0f} | {p - t:+,.0f} |" for d, t, p in rows]
+        within = sum(1 for _, t, p in s.per_doc if t and abs(p - t) / t <= s.score.tolerance)
+        L += ["", f"Documents within tolerance on total count: {within} of {len(s.per_doc)}.", ""]
+    if s.not_populated:
+        L += ["## Not populated in the key (not scored)", "", "| Document | Tool count |", "| --- | ---: |"]
+        L += [f"| {d} | {n:,.0f} |" for d, n in s.not_populated] + [""]
+    if s.key_without_tool:
+        L += ["## Key documents the tool has no rows for", "", "| Document | Answer key |", "| --- | ---: |"]
+        L += [f"| {d} | {n:,.0f} |" for d, n in s.key_without_tool] + [""]
+    if s.not_in_key:
+        L += ["## Tool documents not in the key", "", "| Document | Tool count |", "| --- | ---: |"]
+        L += [f"| {d} | {n:,.0f} |" for d, n in s.not_in_key] + [""]
+    return "\n".join(L)

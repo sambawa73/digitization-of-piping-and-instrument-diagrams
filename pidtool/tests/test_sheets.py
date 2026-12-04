@@ -114,3 +114,31 @@ def test_border_block_frames(tmp_path):
     doc.saveas(tmp_path / "b.dxf")
     res = extract_dxf(tmp_path / "b.dxf")
     assert [s["label"] for s in res.sheets] == ["DRG-200-001", "DRG-200-002"]
+
+
+def test_label_prefers_drawing_number_over_phrases():
+    from pidtool.extract.sheets import Frame, sheet_label
+    from pidtool.extract.text_candidates import Word
+    f = Frame(0, 0, 841, 594)
+    ws = [Word("STOP UNLOADING PUMP P-801-31", 600, 560, 700, 562.5),
+          Word("PP-801-31", 600, 570, 620, 572.5),
+          Word("VOP-502-019-001", 700, 580, 730, 582.5)]
+    assert sheet_label(f, ws, "VOP-502-019") == "VOP-502-019-001"
+
+
+def test_score_by_document(tmp_path):
+    from pidtool.cli import main
+    (tmp_path / "key.csv").write_text(
+        "document,item_key,unit,quantity\n502-019-001,MANUAL BALL VALVE,nos,10\n"
+        "502-019-002,MANUAL BALL VALVE,nos,0\n502-019-003,FCV VALVE,nos,2\n")
+    (tmp_path / "tool.csv").write_text(
+        "document,item_key,quantity,basis\nf.dxf [VOP-502-019-001],MANUAL BALL VALVE,10,symbol\n"
+        "f.dxf [VOP-502-019-002],MANUAL BALL VALVE,7,symbol\nf.dxf [VOP-502-019-003],FCV VALVE,1,symbol\n"
+        "f.dxf [VOP-502-019-003],FCV VALVE,1,tag only\n")
+    from pidtool import score as sc
+    s = sc.score_quantities_by_document(sc.read_qty_by_document(tmp_path / "key.csv"),
+                                        sc.read_qty_by_document(tmp_path / "tool.csv"))
+    assert s.not_populated == [("502-019-002", 7.0)]
+    assert len(s.score.within()) == 2
+    assert main(["score-qty", "--by-document", "--truth", str(tmp_path / "key.csv"),
+                 "--pred", str(tmp_path / "tool.csv")]) == 0

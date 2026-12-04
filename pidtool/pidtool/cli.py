@@ -79,6 +79,14 @@ def cmd_score_tags(a) -> int:
 
 
 def cmd_score_qty(a) -> int:
+    if a.by_document:
+        s = sc.score_quantities_by_document(sc.read_qty_by_document(a.truth),
+                                            sc.read_qty_by_document(a.pred), a.tolerance)
+        md = sc.doc_qty_report_md(s, title=a.title)
+        if a.report:
+            Path(a.report).write_text(md, encoding="utf-8")
+        print(md)
+        return 0
     s = sc.score_quantities(sc.read_qty_csv(a.truth), sc.read_qty_csv(a.pred), a.tolerance)
     md = sc.qty_report_md(s, title=a.title)
     if a.report:
@@ -294,6 +302,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--truth", required=True)
     p.add_argument("--pred", required=True)
     p.add_argument("--tolerance", type=float, default=0.05)
+    p.add_argument("--by-document", action="store_true",
+                   help="truth and pred are CSVs with a document column (pred: valves_by_document.csv); "
+                        "compare sheet by sheet and leave key sheets with no quantities unscored")
     p.add_argument("--report")
     p.add_argument("--title", default="Quantity score")
     p.set_defaults(fn=cmd_score_qty)

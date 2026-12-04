@@ -76,6 +76,16 @@ pidtool valves out/*.json -o out/valves [--config valves.json]
 
 Limits: no valve size yet; symbols nested in blocks not counted.
 
+Control valves (FCV, PCV, LCV, TCV, HCV ...) are reported by function only (`FCV VALVE`), with or
+without a body symbol, because they are bought by data sheet. `item_map` in valves.json renames
+items to the project's take-off names, e.g. `{"KNIFE GATE VALVE$": "GATE VALVE"}` where the
+legend draws gate valves with a knife-gate block.
+
+Compare sheet by sheet with a take-off that has one column per drawing (reshaped to
+document, item_key, quantity): `pidtool score-qty --by-document --truth takeoff_by_sheet.csv
+--pred out/valves/valves_by_document.csv`. Take-off sheets with no quantities are listed as not
+populated, with the tool's count, and are not scored.
+
 ## Several drawing sheets in one DXF
 
 Consultants often place many sheets side by side in one DWG, and superseded folders may hold

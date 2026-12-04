@@ -93,3 +93,18 @@ def test_common_block_near_a_few_tags_is_not_learned(tmp_path):
     assert "Flow Arrow" not in v.type_map and "A$C99999" not in v.type_map
     why = {l.block: l.reason for l in v.learned if not l.accepted}
     assert "not a valve" in why["Flow Arrow"] and "of 100 instances" in why["A$C99999"]
+
+
+def test_item_map_and_control_valves(tmp_path):
+    res = _sheet(tmp_path)
+    tot = dict(valve_takeoff([res], ValveConfig(item_map={"BALL VALVE$": "BALL VLV"})).totals())
+    assert tot["MANUAL BALL VLV"] == 3 and "MANUAL BALL VALVE" not in tot
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    _block(doc, "Vglobe")
+    msp.add_blockref("Vglobe", (0, 0))
+    msp.add_text("FCV-101", dxfattribs={"insert": (-4, 4), "height": 2.5})
+    msp.add_text("FCV-102", dxfattribs={"insert": (200, 4), "height": 2.5})   # no body drawn
+    doc.saveas(tmp_path / "c.dxf")
+    tot = dict(valve_takeoff([extract_dxf(tmp_path / "c.dxf")], ValveConfig()).totals())
+    assert tot["FCV VALVE"] == 2

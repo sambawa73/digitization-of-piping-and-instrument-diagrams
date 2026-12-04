@@ -189,7 +189,7 @@ def extract_dxf(path: str | Path, parser: TagParser | None = None) -> Extraction
         for i, f in enumerate(frames, start=1):
             ws = groups.get(i, [])
             result.sheets.append({
-                "index": i, "label": sheet_label(f, ws), "method": how,
+                "index": i, "label": sheet_label(f, ws, path.stem), "method": how,
                 "bbox": [round(f.x0, 2), round(f.y0, 2), round(f.x1, 2), round(f.y1, 2)],
                 "n_words": len(ws), "n_symbols": sum(1 for s_ in result.symbols if s_[3] == i),
                 "n_tags": sum(1 for t in result.tags if t.source and t.source.sheet == i),

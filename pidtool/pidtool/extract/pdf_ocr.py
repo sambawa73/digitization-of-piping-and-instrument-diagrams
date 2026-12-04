@@ -50,7 +50,12 @@ def _engine(name: str = DEFAULT_ENGINE):
         except Exception as e:  # pragma: no cover
             raise OCRUnavailable("pip install rapidocr onnxruntime") from e
         ver = OCRVersion.PPOCRV5 if name == "rapid-v5" else getattr(OCRVersion, "PPOCRV6")
-        eng = RapidOCR(params={"Det.ocr_version": ver, "Rec.ocr_version": ver})
+        params = {"Det.ocr_version": ver, "Rec.ocr_version": ver}
+        if name == "rapid-v5":
+            # rapidocr 3.10 has no "small" PP-OCRv5 det model for onnxruntime; ask for mobile
+            from rapidocr import ModelType
+            params.update({"Det.model_type": ModelType.MOBILE, "Rec.model_type": ModelType.MOBILE})
+        eng = RapidOCR(params=params)
 
         def run(img):
             r = eng(img)
