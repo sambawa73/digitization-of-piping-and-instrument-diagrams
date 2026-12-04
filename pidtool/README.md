@@ -74,7 +74,22 @@ pidtool valves out/*.json -o out/valves [--config valves.json]
   project's valve take-off. `valves.json` can fix a block's type (`"symbol_types": {"A$C24145FDB":
   "STRAINER Y-TYPE"}`) or exclude it (empty type).
 
-Limits: counts per DXF file, not per sheet; no valve size yet; symbols nested in blocks not counted.
+Limits: no valve size yet; symbols nested in blocks not counted.
+
+## Several drawing sheets in one DXF
+
+Consultants often place many sheets side by side in one DWG, and superseded folders may hold
+several issues of the same sheet in one file. `extract` finds each sheet's frame (a large
+rectangle or border block; if neither, wide empty bands between blocks of line work and text),
+labels it with the drawing number from its title block, and keeps tags, symbols and words per
+sheet. Bubble text is never joined across sheets, integrity is checked per sheet, and valve rows
+name the sheet.
+
+```bash
+pidtool sheets out/*.json                                  # list sheets, drawing numbers, title block text
+pidtool pick out/file.json --sheets 1,3 -o out/file_s13.json
+pidtool pick out/file.json --label 502-019 -o out/file_502-019.json
+```
 
 ## Plot plan route measurement (piping and cable MTO)
 

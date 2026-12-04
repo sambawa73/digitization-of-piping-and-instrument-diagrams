@@ -66,15 +66,17 @@ def _word(e) -> Word | None:
     return Word(text, x0, top, x0 + width, top + h)
 
 
-def _segments(layout) -> list[float]:
-    out: list[float] = []
+def _segments(layout) -> list[tuple[float, float, float]]:
+    """(length, mid x, mid y y-down) of every straight segment."""
+    out: list[tuple[float, float, float]] = []
     for e in layout.query("LINE"):
-        out.append(math.dist(e.dxf.start, e.dxf.end))
+        a, b = e.dxf.start, e.dxf.end
+        out.append((math.dist(a, b), (a.x + b.x) / 2, -(a.y + b.y) / 2))
     for e in layout.query("LWPOLYLINE"):
         pts = [p[:2] for p in e.get_points("xy")]
         if e.closed and pts:
             pts.append(pts[0])
-        out += [math.dist(a, b) for a, b in zip(pts, pts[1:])]
+        out += [(math.dist(a, b), (a[0] + b[0]) / 2, -(a[1] + b[1]) / 2) for a, b in zip(pts, pts[1:])]
     return out
 
 
@@ -124,30 +126,79 @@ def extract_dxf(path: str | Path, parser: TagParser | None = None) -> Extraction
             except Exception:
                 pass
 
-    seg = _segments(msp)
-    ext = [*(p for e in msp.query("LINE") for p in (e.dxf.start, e.dxf.end))]
-    if ext:
-        xs, ys = [p.x for p in ext], [p.y for p in ext]
-        diag = math.hypot(max(xs) - min(xs), max(ys) - min(ys)) or 1.0
-    else:
-        diag = 1.0
-    # A DXF model space may hold many drawing sheets side by side, so its extents say nothing
-    # about one sheet. Scale the short-segment test by text height instead: a sheet diagonal is
-    # taken as at most 400 text heights (A1 at 2.5 mm text is about 1,000 mm, i.e. 400 heights).
-    hs = sorted(w.h for w in words)
-    if hs:
-        diag = min(diag, 400.0 * hs[len(hs) // 2])
-    result.integrity.append(classify(path.name, 1, n_words=len(words), segment_lengths=seg,
-                                     image_cover=0.0, diagonal=diag))
+    from .sheets import find_frames, frames_by_gaps, sheet_label, sheet_of, title_texts
 
-    tags = dict(attrib_tags)
-    for t in tags_from_words(words, parser, path.name, 1, method="dxf-text"):
-        tags.setdefault(normalize_key(t.tag_number), t)
+    hs = sorted(w.h for w in words)
+    H = hs[len(hs) // 2] if hs else 1.0
+    frames, how = find_frames(doc, msp, H), "frame"
+    if len(frames) < 2:
+        boxes = []
+        for e in msp.query("LINE LWPOLYLINE"):
+            pts = [(e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y)] if e.dxftype() == "LINE" \
+                else [p[:2] for p in e.get_points("xy")]
+            if pts:
+                xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+                boxes.append((min(xs), -max(ys), max(xs), -min(ys)))
+        frames, how = frames_by_gaps(words, H, boxes), "gap"
+    if len(frames) < 2:
+        frames, how = [], ""
+
+    def sheet_at(x: float, y: float) -> int:
+        return sheet_of(frames, x, y) if frames else 1
+
+    seg = _segments(msp)
+    groups: dict[int, list[Word]] = {}
+    for w in words:
+        groups.setdefault(sheet_at((w.x0 + w.x1) / 2, (w.top + w.bottom) / 2), []).append(w)
+    # Integrity per sheet. A model space with several sheets says nothing about one sheet's
+    # size, so the short-segment test uses the frame diagonal, capped at 400 text heights
+    # (A1 at 2.5 mm text is about 1,000 mm, i.e. 400 heights).
+    sheet_ids = list(range(1, len(frames) + 1)) if frames else [1]
+    seg_by: dict[int, list[float]] = {}
+    for L, x, y in seg:
+        seg_by.setdefault(sheet_at(x, y), []).append(L)
+    for i in sheet_ids:
+        if frames:
+            f = frames[i - 1]
+            diag = math.hypot(f.w, f.h)
+        else:
+            pts = [p for e in msp.query("LINE") for p in (e.dxf.start, e.dxf.end)]
+            diag = math.hypot(max(p.x for p in pts) - min(p.x for p in pts),
+                              max(p.y for p in pts) - min(p.y for p in pts)) if pts else 1.0
+        diag = min(diag or 1.0, 400.0 * H) if hs else (diag or 1.0)
+        result.integrity.append(classify(path.name, i, n_words=len(groups.get(i, [])),
+                                         segment_lengths=seg_by.get(i, []), image_cover=0.0, diagonal=diag))
+
+    # attribute tags take the sheet of their insertion point
+    tags: dict[tuple[int, str], Tag] = {}
+    for key, t in attrib_tags.items():
+        x0, y0, *_ = t.source.bbox
+        t.source.sheet = sheet_at(x0, y0)
+        tags[(t.source.sheet, key)] = t
+    # text tags are built per sheet, so bubble rows never join across sheets
+    for i, ws in sorted(groups.items()):
+        for t in tags_from_words(ws, parser, path.name, i, method="dxf-text"):
+            tags.setdefault((i, normalize_key(t.tag_number)), t)
     result.tags = list(tags.values())
     _attach_symbol_evidence(doc, msp, words, result.tags, result)
     result.symbol_counts = dict(sorted(blocks.items()))
     result.texts = sorted({w.text for w in words})
-    result.words = [[w.text, round(w.x0, 2), round(w.top, 2), round(w.h, 3)] for w in words]
+    if frames:
+        for s_ in result.symbols:
+            s_.append(sheet_at(s_[1], s_[2]))
+        for i, f in enumerate(frames, start=1):
+            ws = groups.get(i, [])
+            result.sheets.append({
+                "index": i, "label": sheet_label(f, ws), "method": how,
+                "bbox": [round(f.x0, 2), round(f.y0, 2), round(f.x1, 2), round(f.y1, 2)],
+                "n_words": len(ws), "n_symbols": sum(1 for s_ in result.symbols if s_[3] == i),
+                "n_tags": sum(1 for t in result.tags if t.source and t.source.sheet == i),
+                "title_texts": title_texts(f, ws),
+            })
+        result.words = [[w.text, round(w.x0, 2), round(w.top, 2), round(w.h, 3),
+                         sheet_at((w.x0 + w.x1) / 2, (w.top + w.bottom) / 2)] for w in words]
+    else:
+        result.words = [[w.text, round(w.x0, 2), round(w.top, 2), round(w.h, 3)] for w in words]
     return result
 
 

@@ -17,8 +17,8 @@ tags (some valves are drawn untagged), and only the symbol shows the valve body 
 Output rows use the quantity answer key format (item_key, unit, quantity) so `score-qty`
 compares them with the project's valve take-off.
 
-Limits: counts are per extraction file (a DXF holding several sheets is one row set); valve
-size is not yet attached (needs the line each valve sits on); symbols nested inside other
+Limits: a DXF holding several drawing sheets is split by sheet when the extractor found the
+sheet frames (rows then name the sheet); valve size is not yet attached (needs the line each valve sits on); symbols nested inside other
 blocks are not counted.
 """
 
@@ -126,8 +126,21 @@ def _tag_points(res: ExtractionResult) -> list[tuple[str, float, float]]:
     for t in res.tags:
         if t.source and t.source.bbox:
             x0, y0, x1, y1 = t.source.bbox
-            out.append((t.tag_number, (x0 + x1) / 2, (y0 + y1) / 2))
+            out.append((t.tag_number, (x0 + x1) / 2, (y0 + y1) / 2, t.source.sheet))
     return out
+
+
+def _doc_namer(res: ExtractionResult):
+    """Row label for a sheet: the file name, plus the sheet label when the file holds several."""
+    if not res.sheets:
+        return lambda sheet: res.document
+    labels = {s["index"]: (s.get("label") or f"sheet {s['index']}") for s in res.sheets}
+    return lambda sheet: f"{res.document} [{labels.get(sheet, 'outside sheet frames')}]"
+
+
+def _sym_sheet(res: ExtractionResult, i: int) -> int:
+    s = res.symbols[i]
+    return int(s[3]) if len(s) > 3 else 1
 
 
 def _nearest(px: float, py: float, pts: list[tuple[int, float, float]], r: float, taken: set[int] | None = None):
@@ -155,7 +168,7 @@ def build_type_map(results: list[ExtractionResult], cfg: ValveConfig) -> tuple[d
     for res in results:
         H = res.text_height or 1.0
         syms = [(i, s[1], s[2]) for i, s in enumerate(res.symbols) if s[0] not in type_map]
-        for tag, x, y in _tag_points(res):
+        for tag, x, y, _ in _tag_points(res):
             p = tag_prefix(tag)
             if p not in PREFIX_BODY and p not in ACTUATED:
                 continue
@@ -192,6 +205,7 @@ def valve_takeoff(results: list[ExtractionResult], cfg: ValveConfig | None = Non
     for res in results:
         H = res.text_height or 1.0
         r = cfg.radius_h * H
+        name = _doc_namer(res)
         bodies = [(i, s[1], s[2]) for i, s in enumerate(res.symbols)
                   if type_map.get(s[0], ("", ""))[0] and not type_map[s[0]][0].startswith("ACTUATOR")]
         body_ids = {i for i, *_ in bodies}
@@ -199,31 +213,29 @@ def valve_takeoff(results: list[ExtractionResult], cfg: ValveConfig | None = Non
         tags = _tag_points(res)
         # actuated tags claim the nearest free body, closest pairs first
         claims = []
-        for tag, x, y in tags:
+        for tag, x, y, sh in tags:
             p = tag_prefix(tag)
             if p in ACTUATED:
                 i, d = _nearest(x, y, bodies, r)
-                claims.append((d if d is not None else float("inf"), tag, p, x, y))
+                claims.append((d if d is not None else float("inf"), tag, p, x, y, sh))
         taken: set[int] = set()
-        for d, tag, p, x, y in sorted(claims):
+        for d, tag, p, x, y, sh in sorted(claims):
             i, _ = _nearest(x, y, bodies, r, taken)
             if i is None:
-                unclaimed.append((res.document, tag))
-                tag_only.append((res.document, f"{p} VALVE (no body symbol found)", 1))
+                unclaimed.append((name(sh), tag))
+                tag_only.append((name(sh), f"{p} VALVE (no body symbol found)", 1))
                 continue
             taken.add(i)
             func[i] = p
         c: Counter = Counter()
         for i in body_ids:
             t = type_map[res.symbols[i][0]][0]
-            if t in NO_FUNCTION_TYPES:
-                c[t] += 1
-            else:
-                c[f"{func.get(i, 'MANUAL')} {t}"] += 1
-        rows += [(res.document, k, n) for k, n in sorted(c.items())]
+            key = t if t in NO_FUNCTION_TYPES else f"{func.get(i, 'MANUAL')} {t}"
+            c[(name(_sym_sheet(res, i)), key)] += 1
+        rows += [(d, k, n) for (d, k), n in sorted(c.items())]
         # special valves tagged but with no symbol of their type nearby (e.g. drawn as loose lines)
         typed = [(i, x, y) for i, x, y in bodies]
-        for tag, x, y in tags:
+        for tag, x, y, sh in tags:
             p = tag_prefix(tag)
             want = PREFIX_BODY.get(p)
             if not want:
@@ -231,7 +243,7 @@ def valve_takeoff(results: list[ExtractionResult], cfg: ValveConfig | None = Non
             same = [(i, bx, by) for i, bx, by in typed if type_map[res.symbols[i][0]][0].startswith(want.split()[0])]
             i, _ = _nearest(x, y, same, r)
             if i is None:
-                tag_only.append((res.document, f"{want} (tag only, no symbol)", 1))
+                tag_only.append((name(sh), f"{want} (tag only, no symbol)", 1))
     # merge tag-only rows per document and item
     merged: Counter = Counter()
     for doc, k, n in tag_only:
@@ -290,7 +302,7 @@ def report_md(v: ValveTakeoff) -> str:
     if q:
         L += ["## Drawing set quality", "",
               f"Drawing files {q['files']}; pages or model spaces {q['sheets']}, of which readable {q['sheets_vector_ok']} "
-              "(a DXF holding several drawing sheets counts once). "
+              "(a DXF split into its drawing sheets counts each sheet; unsplit, it counts once). "
               f"Valve symbols {q['valve_symbols']} ({q['valve_symbols_named']} with a type in the block name); "
               f"valve tags {q['valve_tags']}.", "", f"**{q['verdict']}**", ""]
         if q["sheets_vector_ok"] < q["sheets"]:

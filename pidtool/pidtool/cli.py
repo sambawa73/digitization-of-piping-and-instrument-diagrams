@@ -56,6 +56,8 @@ def cmd_extract(a) -> int:
                             t.source.method if t.source else "", t.confidence, t.raw_text])
     flagged = [s for s in res.integrity if s.status != "vector_ok"]
     print(f"{len(res.tags)} tags from {len(res.integrity)} sheet(s); {len(flagged)} sheet(s) flagged")
+    if res.sheets:
+        print(f"  file holds {len(res.sheets)} drawing sheets (see `pidtool sheets`; keep some with `pidtool pick`)")
     for s in flagged:
         print(f"  sheet {s.sheet}: {s.status} ({'; '.join(s.reasons)})")
     return 0
@@ -144,6 +146,59 @@ def cmd_evidence(a) -> int:
     if a.csv:
         write_evidence_csv(rows, a.csv)
     print(md)
+    return 0
+
+
+def cmd_sheets(a) -> int:
+    """List the drawing sheets found in each extraction file."""
+    for p in a.files:
+        res = ExtractionResult.load(p)
+        if not res.sheets:
+            print(f"{Path(p).name}: one sheet (no separate sheet frames found); {len(res.tags)} tags")
+            continue
+        print(f"{Path(p).name}: {len(res.sheets)} sheets (found by {res.sheets[0].get('method', 'frame')})")
+        for s in res.sheets:
+            print(f"  {s['index']:>3}  {s.get('label') or '(no drawing number found)':<32} "
+                  f"tags {s.get('n_tags', 0):>4}  symbols {s.get('n_symbols', 0):>5}  words {s.get('n_words', 0):>5}"
+                  f"  title block: {' | '.join(s.get('title_texts', [])[:8])}")
+    return 0
+
+
+def pick_sheets(res: ExtractionResult, keep: set[int]) -> ExtractionResult:
+    from collections import Counter as _C
+    out = ExtractionResult(document=res.document, text_height=res.text_height)
+    out.sheets = [s for s in res.sheets if s["index"] in keep]
+    out.tags = [t for t in res.tags if t.source and t.source.sheet in keep]
+    out.integrity = [i for i in res.integrity if i.sheet in keep]
+    out.symbols = [s for s in res.symbols if len(s) > 3 and s[3] in keep]
+    out.words = [w for w in res.words if len(w) > 4 and w[4] in keep]
+    out.texts = sorted({w[0] for w in out.words})
+    out.symbol_counts = dict(sorted(_C(s[0] for s in out.symbols).items()))
+    return out
+
+
+def cmd_pick(a) -> int:
+    """Keep only chosen sheets of a multi-sheet extraction (by number or drawing-number text)."""
+    res = ExtractionResult.load(a.file)
+    if not res.sheets:
+        print("This file has no separate sheets; nothing to pick.")
+        return 1
+    keep: set[int] = set()
+    for part in (a.sheets or "").split(","):
+        part = part.strip()
+        if "-" in part and part.replace("-", "").isdigit():
+            lo, hi = part.split("-")
+            keep |= set(range(int(lo), int(hi) + 1))
+        elif part.isdigit():
+            keep.add(int(part))
+    for text in a.label or []:
+        keep |= {s["index"] for s in res.sheets if text.upper() in (s.get("label") or "").upper()}
+    if not keep:
+        print("No sheets chosen. Use --sheets 1,3 or --label <drawing number text>; see `pidtool sheets`.")
+        return 1
+    out = pick_sheets(res, keep)
+    out.save(a.output)
+    print(f"kept sheets {sorted(keep)}: {len(out.tags)} tags, {len(out.symbols)} symbols -> {a.output}")
     return 0
 
 
@@ -262,6 +317,17 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--report")
     p.add_argument("--csv", help="one row per tag with its nearest symbol")
     p.set_defaults(fn=cmd_evidence)
+
+    p = sub.add_parser("sheets", help="list the drawing sheets found in extraction files")
+    p.add_argument("files", nargs="+", help="extraction JSON files")
+    p.set_defaults(fn=cmd_sheets)
+
+    p = sub.add_parser("pick", help="keep only chosen sheets of a multi-sheet extraction")
+    p.add_argument("file", help="extraction JSON file")
+    p.add_argument("--sheets", help="sheet numbers, e.g. 1,3 or 2-5 (see `pidtool sheets`)")
+    p.add_argument("--label", nargs="*", help="keep sheets whose drawing number contains this text")
+    p.add_argument("-o", "--output", required=True)
+    p.set_defaults(fn=cmd_pick)
 
     p = sub.add_parser("route", help="measure routes on a plot plan DXF")
     p.add_argument("plot_plan")

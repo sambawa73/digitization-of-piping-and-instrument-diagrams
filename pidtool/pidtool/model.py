@@ -69,6 +69,10 @@ class ExtractionResult:
     words: list[list] = field(default_factory=list)  # [text, x0, top, height] per word, y-down (miss diagnosis)
     symbols: list[list] = field(default_factory=list)  # [block name, x, y] per drawn symbol, y-down
     text_height: float = 0.0                           # median text height, drawing units
+    # drawing sheets found in one file (DXF model spaces often hold several side by side):
+    # {index, label, method, bbox [x0, top, x1, bottom], n_words, n_symbols, title_texts}.
+    # When present, words carry the sheet index as a 5th element and symbols as a 4th; 0 = outside.
+    sheets: list[dict] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2, default=_enum_value)
@@ -95,7 +99,7 @@ class ExtractionResult:
         return cls(document=data["document"], tags=tags, integrity=integ,
                    symbol_counts=data.get("symbol_counts", {}), texts=data.get("texts", []),
                    words=data.get("words", []), symbols=data.get("symbols", []),
-                   text_height=data.get("text_height", 0.0))
+                   text_height=data.get("text_height", 0.0), sheets=data.get("sheets", []))
 
 
 def _enum_value(o):

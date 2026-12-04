@@ -18,7 +18,7 @@ real project, and the report says how far to trust it. No manual checking steps 
 | 1.5 | PDF route: real text read directly; scans and text-as-outlines read by OCR (RapidOCR, PaddleOCR models) | Built. Synthetic scan: 97.7 % recall, 100 % precision. Real outline PDFs next |
 | 1.6 | OCR engine benchmark: RapidOCR v3 models against PaddleOCR v5 on real outline PDFs; keep the better | Next |
 | 1.7 | Valve symbols in PDFs: symbol detector trained on DWG/PDF pairs from completed projects (the DWG labels the PDF) | Planned |
-| 1.8 | Split multi-sheet DXF files into sheets (title block detection) | Planned |
+| 1.8 | Split multi-sheet DXF files into sheets (frame and title block detection), `sheets` and `pick` commands | Built; real-file check on the 15-sheet and superseded files next |
 | 1.9 | Three more projects, chosen for difference: other consultant (CAD), older project, PDF-only tender | Waiting for project selection |
 
 Exit criteria for Phase 1, on at least three projects:
