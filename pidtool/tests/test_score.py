@@ -79,3 +79,14 @@ def test_misses_split_by_whether_the_drawing_shows_the_number():
     assert s.miss_causes == {"PT-300-09-08": "on_drawing", "TE-300-04-04": "not_on_drawing",
                              'L-940-08-4"-A3A': "not_on_drawing"}
     assert "Recall on what the drawings show" in sc.tag_report_md(s)
+
+
+def test_strict_miss_diagnosis_needs_letters_with_loop():
+    truth = _tags(("TE-300-04-03", "instrument"), ("PT-300-09-08", "instrument"), ("FT-500-01-01", "instrument"))
+    s = sc.score_tags(truth, {})
+    words = [["P-300-04", 0, 0, 2.5],                     # pump label: digits only, no TE
+             ["PT", 100, 0, 2.5], ["30009", 99, 3, 2.5],  # bubble rows: letters over loop
+             ["FT", 300, 0, 2.5], ["50001", 900, 900, 2.5]]  # letters and digits far apart
+    sc.classify_misses(s, truth, [words])
+    assert s.miss_causes == {"TE-300-04-03": "not_on_drawing", "PT-300-09-08": "on_drawing",
+                             "FT-500-01-01": "not_on_drawing"}

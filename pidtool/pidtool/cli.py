@@ -62,10 +62,10 @@ def cmd_extract(a) -> int:
 
 def cmd_score_tags(a) -> int:
     truth = sc.read_tag_csv(a.truth)
-    pred, texts = sc.load_predicted_many(a.pred)
+    pred, docs = sc.load_predicted_many(a.pred)
     s = sc.score_tags(truth, pred, scope_by_prefix=not a.all_types,
                       line_base_match=not a.strict_lines)
-    sc.classify_misses(s, truth, texts)
+    sc.classify_misses(s, truth, docs)
     md = sc.tag_report_md(s, title=a.title)
     if a.report:
         Path(a.report).write_text(md, encoding="utf-8")

@@ -92,22 +92,25 @@ def load_predicted_tags(path: str | Path) -> dict[str, tuple[str, str]]:
     return read_tag_csv(p)
 
 
-def load_predicted_many(paths: list[str | Path]) -> tuple[dict[str, tuple[str, str]], list[str]]:
-    """Tags from several extraction files (JSON or CSV), plus every text string the JSON
-    files recorded, for diagnosing misses."""
+def load_predicted_many(paths: list[str | Path]) -> tuple[dict[str, tuple[str, str]], list[list[list]]]:
+    """Tags from several extraction files (JSON or CSV), plus the positioned words each JSON
+    file recorded (one list per document), for diagnosing misses."""
     tags: dict[str, tuple[str, str]] = {}
-    texts: set[str] = set()
+    docs: list[list[list]] = []
     for path in paths:
         p = Path(path)
         if p.suffix.lower() == ".json":
             res = ExtractionResult.load(p)
             for k, v in tags_from_result(res).items():
                 tags.setdefault(k, v)
-            texts.update(res.texts)
+            if res.words:
+                docs.append(res.words)
+            elif res.texts:                      # older JSON: text only, no positions
+                docs.append([[t, 0.0, 0.0, 0.0] for t in res.texts])
         else:
             for k, v in read_tag_csv(p).items():
                 tags.setdefault(k, v)
-    return tags, sorted(texts)
+    return tags, docs
 
 
 def _digits(s: str) -> str:
@@ -117,29 +120,65 @@ def _digits(s: str) -> str:
 def core_digits(tag: str, tag_class: str) -> str:
     """Loop or line number digits that must appear somewhere on the drawing if the tag is drawn:
     PT-300-09-08 -> 30009 (suffix dropped, it is often a separate bubble row);
-    L-940-08-4"-A3A -> 94008; TK-100-05 -> 100."""
+    L-940-08-4"-A3A -> 94008; equipment keeps all digits: TK-100-05 -> 10005."""
     if tag_class == "line":
         b = line_base(tag)
         return _digits(b) if b else _digits(tag)
+    if tag_class == "equipment":
+        return _digits(tag)                 # P-930-10: all digits, so P-930-01 does not count
     groups = re.findall(r"\d+", tag)
     return "".join(groups[:-1]) if len(groups) >= 2 else "".join(groups)
 
 
-def classify_misses(s: "TagScore", truth: dict[str, tuple[str, str]], texts: list[str]) -> None:
-    """For each missed tag, record whether its loop or line number appears anywhere in the
-    drawing text. not_on_drawing = the drawings do not show it (an answer key or document
-    gap, not a tool miss); on_drawing = the number is there, so the tool failed to assemble
-    the tag, or the drawing numbers it differently. Needs extraction JSON (texts)."""
-    if not texts:
+def classify_misses(s: "TagScore", truth: dict[str, tuple[str, str]], docs) -> None:
+    """For each missed tag, decide whether the drawings show it.
+
+    Lines: the line number digits appear in some drawing text.
+    Other tags: the function letters and the loop digits must appear together, either in one
+    text (PT-30009, PT30009-08) or as a letters-only word with a word holding the loop digits
+    within three text heights of it (the rows of an instrument bubble). Digits alone are not
+    enough: "30004" inside the pump label P-300-04 does not show TE-300-04-03.
+
+    not_on_drawing = the drawings do not show the tag (key or document gap, not a tool miss);
+    on_drawing = the tool missed it or the drawing numbers it differently.
+    `docs` is a list of documents, each a list of [text, x0, top, height] words. A plain list
+    of strings is also accepted (no positions: single-text rule only)."""
+    if not docs:
         return
-    digit_texts = [_digits(t) for t in texts]
-    digit_texts = [d for d in digit_texts if d]
+    if isinstance(docs[0], str):
+        docs = [[[t, 0.0, 0.0, 0.0] for t in docs]]
+    prepared = []
+    for words in docs:
+        norm = [(normalize_key(w[0]), _digits(w[0]), float(w[1]), float(w[2]), float(w[3])) for w in words]
+        prepared.append(norm)
     cls_of = {v[0]: v[1] for v in truth.values()}
-    for tag in s.overall.missed:
-        core = core_digits(tag, cls_of.get(tag, ""))
+
+    def shown(tag: str) -> bool:
+        cls = cls_of.get(tag, "")
+        core = core_digits(tag, cls)
         if not core:
-            continue
-        s.miss_causes[tag] = "on_drawing" if any(core in d for d in digit_texts) else "not_on_drawing"
+            return True                       # cannot judge: count against the tool
+        if cls == "line":
+            return any(core in d for doc in prepared for _, d, *_ in doc)
+        prefix = tag_prefix(tag)
+        if not prefix:
+            return any(core in d for doc in prepared for _, d, *_ in doc)
+        together = prefix + core
+        for doc in prepared:
+            if any(together in n for n, *_ in doc):
+                return True
+            letters = [w for w in doc if w[0] == prefix]
+            if not letters:
+                continue
+            holders = [w for w in doc if core in w[1]]
+            for _, _, x, y, h in letters:
+                r = 3.0 * max(h, 1e-6)
+                if any(abs(x2 - x) <= r and abs(y2 - y) <= r for _, _, x2, y2, _ in holders):
+                    return True
+        return False
+
+    for tag in s.overall.missed:
+        s.miss_causes[tag] = "on_drawing" if shown(tag) else "not_on_drawing"
 
 
 _PREFIX = re.compile(r"^[A-Z]+")
