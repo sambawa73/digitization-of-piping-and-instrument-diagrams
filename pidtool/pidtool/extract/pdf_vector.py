@@ -56,6 +56,7 @@ def extract_pdf(path: str | Path, parser: TagParser | None = None) -> Extraction
     parser = parser or TagParser()
     result = ExtractionResult(document=path.name)
     seen: set[str] = set()
+    texts: set[str] = set()
     with pdfplumber.open(path) as pdf:
         for i, page in enumerate(pdf.pages, start=1):
             words = _words(page)
@@ -66,10 +67,12 @@ def extract_pdf(path: str | Path, parser: TagParser | None = None) -> Extraction
             result.integrity.append(integ)
             if integ.status in (Status.RASTER.value, Status.EMPTY.value, Status.TEXT_AS_OUTLINES.value):
                 continue  # nothing reliable to read as text; routed elsewhere
+            texts.update(w.text for w in words)
             for tag in tags_from_words(words, parser, path.name, i, method="pdf-text"):
                 key = normalize_key(tag.tag_number)
                 if key in seen:
                     continue
                 seen.add(key)
                 result.tags.append(tag)
+    result.texts = sorted(texts)
     return result

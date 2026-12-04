@@ -67,3 +67,15 @@ def test_line_size_spec_difference_is_a_discrepancy_not_a_miss():
     strict = sc.score_tags(truth, pred, line_base_match=False)
     assert strict.overall.matched == 0 and not strict.line_differs
     assert sc.line_base('L-800-19-2"-(H-3)') == sc.line_base('L-800-19-3"-A1A')
+
+
+def test_misses_split_by_whether_the_drawing_shows_the_number():
+    truth = _tags(("PT-300-09-08", "instrument"), ("TE-300-04-04", "instrument"),
+                  ('L-940-08-4"-A3A', "line"))
+    pred = _tags(("PT-300-09-03", "instrument"))
+    s = sc.score_tags(truth, pred)
+    texts = ["PT", "30009", "03", "SEAL OIL", 'L-100-01-2"-A1A']
+    sc.classify_misses(s, truth, texts)
+    assert s.miss_causes == {"PT-300-09-08": "on_drawing", "TE-300-04-04": "not_on_drawing",
+                             'L-940-08-4"-A3A': "not_on_drawing"}
+    assert "Recall on what the drawings show" in sc.tag_report_md(s)

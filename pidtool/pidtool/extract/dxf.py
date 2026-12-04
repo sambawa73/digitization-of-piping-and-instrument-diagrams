@@ -140,6 +140,7 @@ def extract_dxf(path: str | Path, parser: TagParser | None = None) -> Extraction
     result.tags = list(tags.values())
     _attach_symbol_evidence(doc, msp, words, result.tags)
     result.symbol_counts = dict(sorted(blocks.items()))
+    result.texts = sorted({w.text for w in words})
     return result
 
 

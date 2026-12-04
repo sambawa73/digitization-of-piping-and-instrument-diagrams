@@ -62,9 +62,10 @@ def cmd_extract(a) -> int:
 
 def cmd_score_tags(a) -> int:
     truth = sc.read_tag_csv(a.truth)
-    pred = sc.load_predicted_tags(a.pred)
+    pred, texts = sc.load_predicted_many(a.pred)
     s = sc.score_tags(truth, pred, scope_by_prefix=not a.all_types,
                       line_base_match=not a.strict_lines)
+    sc.classify_misses(s, truth, texts)
     md = sc.tag_report_md(s, title=a.title)
     if a.report:
         Path(a.report).write_text(md, encoding="utf-8")
@@ -173,7 +174,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("score-tags", help="score tag list against answer key")
     p.add_argument("--truth", required=True)
-    p.add_argument("--pred", required=True, help="extraction JSON or tag CSV")
+    p.add_argument("--pred", required=True, nargs="+",
+                   help="extraction JSON file(s) or tag CSV; JSON also enables the miss diagnosis")
     p.add_argument("--report")
     p.add_argument("--detail", help="CSV of missed / extra tags")
     p.add_argument("--title", default="Tag extraction score")

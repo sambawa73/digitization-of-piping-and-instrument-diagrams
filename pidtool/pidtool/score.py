@@ -58,6 +58,7 @@ class TagScore:
     overall: ClassScore
     class_mismatches: list[tuple[str, str, str]]  # tag, truth class, predicted class
     line_differs: list[tuple[str, str]] = field(default_factory=list)
+    miss_causes: dict[str, str] = field(default_factory=dict)   # missed tag -> not_on_drawing | on_drawing
 
 
 def read_tag_csv(path: str | Path, parser: TagParser | None = None) -> dict[str, tuple[str, str]]:
@@ -89,6 +90,56 @@ def load_predicted_tags(path: str | Path) -> dict[str, tuple[str, str]]:
     if p.suffix.lower() == ".json":
         return tags_from_result(ExtractionResult.load(p))
     return read_tag_csv(p)
+
+
+def load_predicted_many(paths: list[str | Path]) -> tuple[dict[str, tuple[str, str]], list[str]]:
+    """Tags from several extraction files (JSON or CSV), plus every text string the JSON
+    files recorded, for diagnosing misses."""
+    tags: dict[str, tuple[str, str]] = {}
+    texts: set[str] = set()
+    for path in paths:
+        p = Path(path)
+        if p.suffix.lower() == ".json":
+            res = ExtractionResult.load(p)
+            for k, v in tags_from_result(res).items():
+                tags.setdefault(k, v)
+            texts.update(res.texts)
+        else:
+            for k, v in read_tag_csv(p).items():
+                tags.setdefault(k, v)
+    return tags, sorted(texts)
+
+
+def _digits(s: str) -> str:
+    return "".join(re.findall(r"\d+", s))
+
+
+def core_digits(tag: str, tag_class: str) -> str:
+    """Loop or line number digits that must appear somewhere on the drawing if the tag is drawn:
+    PT-300-09-08 -> 30009 (suffix dropped, it is often a separate bubble row);
+    L-940-08-4"-A3A -> 94008; TK-100-05 -> 100."""
+    if tag_class == "line":
+        b = line_base(tag)
+        return _digits(b) if b else _digits(tag)
+    groups = re.findall(r"\d+", tag)
+    return "".join(groups[:-1]) if len(groups) >= 2 else "".join(groups)
+
+
+def classify_misses(s: "TagScore", truth: dict[str, tuple[str, str]], texts: list[str]) -> None:
+    """For each missed tag, record whether its loop or line number appears anywhere in the
+    drawing text. not_on_drawing = the drawings do not show it (an answer key or document
+    gap, not a tool miss); on_drawing = the number is there, so the tool failed to assemble
+    the tag, or the drawing numbers it differently. Needs extraction JSON (texts)."""
+    if not texts:
+        return
+    digit_texts = [_digits(t) for t in texts]
+    digit_texts = [d for d in digit_texts if d]
+    cls_of = {v[0]: v[1] for v in truth.values()}
+    for tag in s.overall.missed:
+        core = core_digits(tag, cls_of.get(tag, ""))
+        if not core:
+            continue
+        s.miss_causes[tag] = "on_drawing" if any(core in d for d in digit_texts) else "not_on_drawing"
 
 
 _PREFIX = re.compile(r"^[A-Z]+")
@@ -283,6 +334,24 @@ def tag_report_md(s: TagScore, title: str = "Tag extraction score", max_list: in
                   "| Answer key | Drawing |", "| --- | --- |"]
         lines += [f"| {a} | {b} |" for a, b in s.line_differs[:max_list]]
         lines.append("")
+    if s.miss_causes:
+        lines += ["## Missed tags, by cause", "",
+                  "| Class | Missed | Number not on any drawing | Number on drawing | Recall on what the drawings show |",
+                  "| --- | ---: | ---: | ---: | ---: |"]
+        for c in list(s.by_class.values()) + [s.overall]:
+            miss = c.missed
+            gone = sum(1 for t in miss if s.miss_causes.get(t) == "not_on_drawing")
+            shown = c.truth - gone
+            lines.append(f"| {c.tag_class} | {len(miss)} | {gone} | {len(miss) - gone} | "
+                         f"{_pct(c.matched / shown) if shown else '-'} |")
+        lines += ["", "Number not on any drawing: the loop or line number appears in no drawing text, so "
+                  "the drawings do not show the tag (answer key or document gap, not a tool miss). "
+                  "Number on drawing: the tool missed it or the drawing numbers it differently; these are "
+                  "the misses to fix.", ""]
+        on = sorted(t for t, v in s.miss_causes.items() if v == "on_drawing")
+        if on:
+            lines += [f"### Number on drawing ({len(on)})", "", ", ".join(on[:max_list])
+                      + (" ..." if len(on) > max_list else ""), ""]
     if s.overall.missed:
         lines += [f"## Missed ({len(s.overall.missed)})", "", ", ".join(s.overall.missed[:max_list])
                   + (" ..." if len(s.overall.missed) > max_list else ""), ""]
@@ -326,7 +395,8 @@ def write_tag_detail_csv(s: TagScore, path: str | Path) -> None:
         w = csv.writer(f)
         w.writerow(["tag_number", "result"])
         for t in s.overall.missed:
-            w.writerow([t, "missed"])
+            cause = s.miss_causes.get(t)
+            w.writerow([t, f"missed ({cause.replace('_', ' ')})" if cause else "missed"])
         for t in s.overall.extra:
             w.writerow([t, "extra"])
         for t in s.overall.out_of_scope:

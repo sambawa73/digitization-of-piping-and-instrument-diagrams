@@ -65,6 +65,7 @@ class ExtractionResult:
     tags: list[Tag] = field(default_factory=list)
     integrity: list[SheetIntegrity] = field(default_factory=list)
     symbol_counts: dict[str, int] = field(default_factory=dict)  # block/symbol name -> count
+    texts: list[str] = field(default_factory=list)  # every distinct text string read (for miss diagnosis)
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), indent=2, default=_enum_value)
@@ -89,7 +90,7 @@ class ExtractionResult:
             ))
         integ = [SheetIntegrity(**s) for s in data.get("integrity", [])]
         return cls(document=data["document"], tags=tags, integrity=integ,
-                   symbol_counts=data.get("symbol_counts", {}))
+                   symbol_counts=data.get("symbol_counts", {}), texts=data.get("texts", []))
 
 
 def _enum_value(o):
