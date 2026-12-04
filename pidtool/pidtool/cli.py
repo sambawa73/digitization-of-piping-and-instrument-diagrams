@@ -4,6 +4,7 @@
   pidtool extract <drawing.pdf|.dxf> -o out.json    tags + integrity + symbol counts
   pidtool score-tags --truth key.csv --pred out.json [--report report.md]
   pidtool score-qty  --truth mto_key.csv --pred mto_tool.csv [--tolerance 0.05]
+  pidtool evidence out/*.json [--prefix HV NRV]      tags supported by a drawn symbol
   pidtool route   <plot_plan.dxf> --routes r.csv --config c.json -o folder
   pidtool demo    -o folder                         synthetic sheets + answer key + scores
 """
@@ -78,6 +79,22 @@ def cmd_score_qty(a) -> int:
     md = sc.qty_report_md(s, title=a.title)
     if a.report:
         Path(a.report).write_text(md, encoding="utf-8")
+    print(md)
+    return 0
+
+
+def cmd_evidence(a) -> int:
+    from .evidence import evidence_report_md, evidence_rows, write_evidence_csv
+    results = [ExtractionResult.load(p) for p in a.files]
+    rows = evidence_rows(results)
+    if not rows:
+        print("No symbol evidence in these files. Re-run extract on DXF with this version.")
+        return 1
+    md = evidence_report_md(rows, [p.upper() for p in a.prefix] if a.prefix else None)
+    if a.report:
+        Path(a.report).write_text(md, encoding="utf-8")
+    if a.csv:
+        write_evidence_csv(rows, a.csv)
     print(md)
     return 0
 
@@ -173,6 +190,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--report")
     p.add_argument("--title", default="Quantity score")
     p.set_defaults(fn=cmd_score_qty)
+
+    p = sub.add_parser("evidence", help="check extracted tags against symbols drawn beside them")
+    p.add_argument("files", nargs="+", help="extraction JSON files (from DXF)")
+    p.add_argument("--prefix", nargs="*", help="only these tag prefixes, e.g. HV NRV STR")
+    p.add_argument("--report")
+    p.add_argument("--csv", help="one row per tag with its nearest symbol")
+    p.set_defaults(fn=cmd_evidence)
 
     p = sub.add_parser("route", help="measure routes on a plot plan DXF")
     p.add_argument("plot_plan")

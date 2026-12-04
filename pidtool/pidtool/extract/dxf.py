@@ -138,5 +138,79 @@ def extract_dxf(path: str | Path, parser: TagParser | None = None) -> Extraction
     for t in tags_from_words(words, parser, path.name, 1, method="dxf-text"):
         tags.setdefault(normalize_key(t.tag_number), t)
     result.tags = list(tags.values())
+    _attach_symbol_evidence(doc, msp, words, result.tags)
     result.symbol_counts = dict(sorted(blocks.items()))
     return result
+
+
+# ---------------------------------------------------------------- symbol evidence
+
+SYMBOL_RADIUS_H = 6.0     # search radius, in text heights, from tag centre to symbol insertion point
+SYMBOL_MAX_SIZE_H = 20.0  # blocks larger than this (title blocks, borders, legends) are not symbols
+
+
+def _attach_symbol_evidence(doc, msp, words: list[Word], tags: list[Tag]) -> None:
+    """Record, for each tag, the nearest drawn symbol (block insert) and its distance.
+
+    A tag with a symbol beside it is supported by the drawing itself; a tag with none is
+    either a note, a reference or a misread. This lets the tool check its own output where
+    no answer key exists (for example hand valves). Attributes written:
+      symbol      block name of the nearest symbol within the radius, or "" if none
+      symbol_dist distance in text heights, or "" if none
+    """
+    from shapely.geometry import Point
+    from shapely.strtree import STRtree
+    try:
+        from ezdxf import bbox as ezbbox
+    except Exception:
+        ezbbox = None
+
+    heights = sorted(w.h for w in words) if words else []
+    if not heights:
+        return
+    H = heights[len(heights) // 2]
+
+    size_cache: dict[str, float] = {}
+
+    def block_size(name: str) -> float:
+        if name not in size_cache:
+            size = 0.0
+            if ezbbox is not None:
+                try:
+                    ext = ezbbox.extents(doc.blocks[name], fast=True)
+                    if ext.has_data:
+                        size = max(ext.size.x, ext.size.y)
+                except Exception:
+                    size = 0.0
+            size_cache[name] = size
+        return size_cache[name]
+
+    pts, names = [], []
+    for ins in msp.query("INSERT"):
+        sx = abs(ins.dxf.get("xscale", 1.0) or 1.0)
+        sy = abs(ins.dxf.get("yscale", 1.0) or 1.0)
+        if block_size(ins.dxf.name) * max(sx, sy) > SYMBOL_MAX_SIZE_H * H:
+            continue
+        p = ins.dxf.insert
+        pts.append(Point(p.x, -p.y))      # same y-down frame as words and tag boxes
+        names.append(ins.dxf.name)
+    if not pts:
+        for t in tags:
+            t.attributes.update(symbol="", symbol_dist="")
+        return
+    tree = STRtree(pts)
+    r = SYMBOL_RADIUS_H * H
+    for t in tags:
+        if t.source is None or t.source.bbox is None:
+            continue
+        x0, y0, x1, y1 = t.source.bbox
+        c = Point((x0 + x1) / 2, (y0 + y1) / 2)
+        best, best_d = None, None
+        for i in tree.query(c.buffer(r)):
+            d = c.distance(pts[int(i)])
+            if d <= r and (best_d is None or d < best_d):
+                best, best_d = int(i), d
+        if best is None:
+            t.attributes.update(symbol="", symbol_dist="")
+        else:
+            t.attributes.update(symbol=names[best], symbol_dist=f"{best_d / H:.1f}")
