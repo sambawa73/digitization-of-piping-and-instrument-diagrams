@@ -1,0 +1,151 @@
+"""Command line entry point.
+
+  pidtool check   <drawing.pdf|.dxf> ...            sheet integrity only
+  pidtool extract <drawing.pdf|.dxf> -o out.json    tags + integrity + symbol counts
+  pidtool score-tags --truth key.csv --pred out.json [--report report.md]
+  pidtool score-qty  --truth mto_key.csv --pred mto_tool.csv [--tolerance 0.05]
+  pidtool demo    -o folder                         synthetic sheets + answer key + scores
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import sys
+from pathlib import Path
+
+from .conventions import Conventions
+from .model import ExtractionResult
+from .normalize import TagParser
+from . import score as sc
+
+
+def _extract(path: Path, parser: TagParser) -> ExtractionResult:
+    suffix = path.suffix.lower()
+    if suffix == ".pdf":
+        from .extract.pdf_vector import extract_pdf
+        return extract_pdf(path, parser)
+    if suffix == ".dxf":
+        from .extract.dxf import extract_dxf
+        return extract_dxf(path, parser)
+    raise SystemExit(f"unsupported file type: {path.name} (use PDF or DXF; convert DWG to DXF first)")
+
+
+def cmd_check(a) -> int:
+    parser = TagParser(Conventions.load(a.conventions))
+    print("document,sheet,status,reasons")
+    for p in a.files:
+        for s in _extract(Path(p), parser).integrity:
+            print(f'{s.document},{s.sheet},{s.status},"{"; ".join(s.reasons)}"')
+    return 0
+
+
+def cmd_extract(a) -> int:
+    parser = TagParser(Conventions.load(a.conventions))
+    res = _extract(Path(a.file), parser)
+    res.save(a.output)
+    if a.csv:
+        with open(a.csv, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["tag_number", "tag_class", "sheet", "method", "confidence", "raw_text"])
+            for t in res.tags:
+                w.writerow([t.tag_number, t.tag_class.value, t.source.sheet if t.source else "",
+                            t.source.method if t.source else "", t.confidence, t.raw_text])
+    flagged = [s for s in res.integrity if s.status != "vector_ok"]
+    print(f"{len(res.tags)} tags from {len(res.integrity)} sheet(s); {len(flagged)} sheet(s) flagged")
+    for s in flagged:
+        print(f"  sheet {s.sheet}: {s.status} ({'; '.join(s.reasons)})")
+    return 0
+
+
+def cmd_score_tags(a) -> int:
+    truth = sc.read_tag_csv(a.truth)
+    pred = sc.load_predicted_tags(a.pred)
+    s = sc.score_tags(truth, pred)
+    md = sc.tag_report_md(s, title=a.title)
+    if a.report:
+        Path(a.report).write_text(md, encoding="utf-8")
+    if a.detail:
+        sc.write_tag_detail_csv(s, a.detail)
+    print(md)
+    return 0
+
+
+def cmd_score_qty(a) -> int:
+    s = sc.score_quantities(sc.read_qty_csv(a.truth), sc.read_qty_csv(a.pred), a.tolerance)
+    md = sc.qty_report_md(s, title=a.title)
+    if a.report:
+        Path(a.report).write_text(md, encoding="utf-8")
+    print(md)
+    return 0
+
+
+def cmd_demo(a) -> int:
+    from . import synthetic as syn
+    out = Path(a.output)
+    out.mkdir(parents=True, exist_ok=True)
+    spec = syn.make_spec(seed=a.seed)
+    syn.write_answer_key(spec, out / "answer_key.csv")
+    syn.write_pdf(spec, out / "sheet_vector.pdf", seed=a.seed)
+    syn.write_pdf(spec, out / "sheet_fragmented.pdf", seed=a.seed, fragment=True)
+    syn.write_raster_pdf(out / "sheet_vector.pdf", out / "sheet_scanned.pdf")
+    syn.write_dxf(spec, out / "sheet.dxf")
+    parser = TagParser()
+    truth = sc.read_tag_csv(out / "answer_key.csv")
+    summary = ["# Demo run on synthetic sheets", "",
+               "| File | Sheet status | Tags found | Precision | Recall |", "| --- | --- | ---: | ---: | ---: |"]
+    for name in ["sheet_vector.pdf", "sheet.dxf", "sheet_fragmented.pdf", "sheet_scanned.pdf"]:
+        res = _extract(out / name, parser)
+        res.save(out / f"{Path(name).stem}.json")
+        s = sc.score_tags(truth, sc.tags_from_result(res))
+        (out / f"{Path(name).stem}_score.md").write_text(sc.tag_report_md(s, title=f"Score: {name}"), encoding="utf-8")
+        status = ", ".join(sorted({i.status for i in res.integrity}))
+        summary.append(f"| {name} | {status} | {len(res.tags)} | {100*s.overall.precision:.1f}% | {100*s.overall.recall:.1f}% |")
+    summary += ["", "Synthetic sheets prove the pipeline runs; they do not prove accuracy on real drawings."]
+    (out / "SUMMARY.md").write_text("\n".join(summary), encoding="utf-8")
+    print("\n".join(summary))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="pidtool", description="Chemie-Tech drawing extraction and scoring")
+    ap.add_argument("--conventions", help="project tagging conventions JSON", default=None)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("check", help="sheet integrity check")
+    p.add_argument("files", nargs="+")
+    p.set_defaults(fn=cmd_check)
+
+    p = sub.add_parser("extract", help="extract tags")
+    p.add_argument("file")
+    p.add_argument("-o", "--output", required=True)
+    p.add_argument("--csv", help="also write tag list as CSV")
+    p.set_defaults(fn=cmd_extract)
+
+    p = sub.add_parser("score-tags", help="score tag list against answer key")
+    p.add_argument("--truth", required=True)
+    p.add_argument("--pred", required=True, help="extraction JSON or tag CSV")
+    p.add_argument("--report")
+    p.add_argument("--detail", help="CSV of missed / extra tags")
+    p.add_argument("--title", default="Tag extraction score")
+    p.set_defaults(fn=cmd_score_tags)
+
+    p = sub.add_parser("score-qty", help="score quantities against answer key")
+    p.add_argument("--truth", required=True)
+    p.add_argument("--pred", required=True)
+    p.add_argument("--tolerance", type=float, default=0.05)
+    p.add_argument("--report")
+    p.add_argument("--title", default="Quantity score")
+    p.set_defaults(fn=cmd_score_qty)
+
+    p = sub.add_parser("demo", help="run on synthetic sheets")
+    p.add_argument("-o", "--output", default="out/demo")
+    p.add_argument("--seed", type=int, default=1)
+    p.set_defaults(fn=cmd_demo)
+
+    a = ap.parse_args(argv)
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

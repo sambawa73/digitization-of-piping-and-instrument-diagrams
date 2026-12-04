@@ -455,3 +455,6 @@ spikes/pid-line-detection/src/output/**
 !spikes/pid-line-detection/src/output/.gitkeep
 
 .DS_Store
+# pidtool local environment
+.venv-pidtool/
+pidtool/out/

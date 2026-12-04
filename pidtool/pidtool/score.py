@@ -1,0 +1,236 @@
+"""Score extracted results against an answer key (final instrument index, line list, MTO).
+
+Two kinds of comparison:
+
+1. Tag lists (instruments, valves, equipment, lines): set match on a normalized key.
+   Reports precision, recall and F1 per tag class, plus the exact missed and extra tags.
+2. Quantities (MTO lines, cable lengths): per item key and unit, deviation against the
+   answer key with a tolerance. Under-estimates are flagged separately because, at bid
+   stage, under-stated quantity goes straight into an under-priced bid.
+
+Input files are CSV so estimators can prepare answer keys in Excel.
+  Tag file columns:      tag_number[, tag_class]
+  Quantity file columns: item_key, unit, quantity
+"""
+
+from __future__ import annotations
+
+import csv
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .model import ExtractionResult
+from .normalize import TagParser, normalize_key
+
+
+# ---------------------------------------------------------------- tag scoring
+
+@dataclass
+class ClassScore:
+    tag_class: str
+    truth: int
+    predicted: int
+    matched: int
+    missed: list[str] = field(default_factory=list)
+    extra: list[str] = field(default_factory=list)
+
+    @property
+    def precision(self) -> float:
+        return self.matched / self.predicted if self.predicted else 0.0
+
+    @property
+    def recall(self) -> float:
+        return self.matched / self.truth if self.truth else 0.0
+
+    @property
+    def f1(self) -> float:
+        p, r = self.precision, self.recall
+        return 2 * p * r / (p + r) if (p + r) else 0.0
+
+
+@dataclass
+class TagScore:
+    by_class: dict[str, ClassScore]
+    overall: ClassScore
+    class_mismatches: list[tuple[str, str, str]]  # tag, truth class, predicted class
+
+
+def read_tag_csv(path: str | Path, parser: TagParser | None = None) -> dict[str, tuple[str, str]]:
+    """Return {key: (display tag, class)}. Missing class is inferred from the tag pattern."""
+    parser = parser or TagParser()
+    out: dict[str, tuple[str, str]] = {}
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        for row in csv.DictReader(f):
+            raw = (row.get("tag_number") or "").strip()
+            if not raw:
+                continue
+            cls = (row.get("tag_class") or "").strip().lower()
+            if not cls:
+                parsed = parser.parse(raw)
+                cls = parsed.tag_class.value if parsed else "unknown"
+            out[normalize_key(raw)] = (raw, cls)
+    return out
+
+
+def tags_from_result(result: ExtractionResult) -> dict[str, tuple[str, str]]:
+    out: dict[str, tuple[str, str]] = {}
+    for t in result.tags:
+        out.setdefault(normalize_key(t.tag_number), (t.tag_number, t.tag_class.value))
+    return out
+
+
+def load_predicted_tags(path: str | Path) -> dict[str, tuple[str, str]]:
+    p = Path(path)
+    if p.suffix.lower() == ".json":
+        return tags_from_result(ExtractionResult.load(p))
+    return read_tag_csv(p)
+
+
+def score_tags(truth: dict[str, tuple[str, str]], pred: dict[str, tuple[str, str]],
+               classes: list[str] | None = None) -> TagScore:
+    if classes is None:
+        classes = sorted({c for _, c in truth.values()})
+    by_class: dict[str, ClassScore] = {}
+    for cls in classes:
+        t_keys = {k for k, (_, c) in truth.items() if c == cls}
+        # Match on the tag itself; a tag found with the wrong class still counts as found
+        # for its truth class, and the mismatch is reported separately.
+        p_keys_cls = {k for k, (_, c) in pred.items() if c == cls}
+        matched = t_keys & set(pred)
+        extra = p_keys_cls - set(truth)
+        by_class[cls] = ClassScore(
+            tag_class=cls, truth=len(t_keys), predicted=len(matched) + len(extra),
+            matched=len(matched),
+            missed=sorted(truth[k][0] for k in t_keys - matched),
+            extra=sorted(pred[k][0] for k in extra),
+        )
+    t_all, p_all = set(truth), set(pred)
+    overall = ClassScore(
+        tag_class="all", truth=len(t_all), predicted=len(p_all), matched=len(t_all & p_all),
+        missed=sorted(truth[k][0] for k in t_all - p_all),
+        extra=sorted(pred[k][0] for k in p_all - t_all),
+    )
+    mismatches = sorted(
+        (truth[k][0], truth[k][1], pred[k][1])
+        for k in t_all & p_all if truth[k][1] != pred[k][1]
+    )
+    return TagScore(by_class=by_class, overall=overall, class_mismatches=mismatches)
+
+
+# ---------------------------------------------------------------- quantity scoring
+
+@dataclass
+class QtyRow:
+    item_key: str
+    unit: str
+    truth: float
+    predicted: float
+
+    @property
+    def deviation(self) -> float | None:
+        """Signed fractional deviation (predicted - truth) / truth. None when truth is 0."""
+        if self.truth == 0:
+            return None
+        return (self.predicted - self.truth) / self.truth
+
+
+@dataclass
+class QtyScore:
+    rows: list[QtyRow]
+    tolerance: float
+    totals: dict[str, tuple[float, float]]  # unit -> (truth, predicted)
+
+    def within(self) -> list[QtyRow]:
+        return [r for r in self.rows if r.deviation is not None and abs(r.deviation) <= self.tolerance]
+
+    def outside(self) -> list[QtyRow]:
+        return [r for r in self.rows if r.deviation is None and r.predicted != 0
+                or r.deviation is not None and abs(r.deviation) > self.tolerance]
+
+    def under(self) -> list[QtyRow]:
+        return [r for r in self.rows if r.deviation is not None and r.deviation < -self.tolerance]
+
+
+def read_qty_csv(path: str | Path) -> dict[tuple[str, str], float]:
+    out: dict[tuple[str, str], float] = defaultdict(float)
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        for row in csv.DictReader(f):
+            key = (row["item_key"].strip().upper(), row["unit"].strip().lower())
+            out[key] += float(row["quantity"])
+    return dict(out)
+
+
+def score_quantities(truth: dict[tuple[str, str], float], pred: dict[tuple[str, str], float],
+                     tolerance: float = 0.05) -> QtyScore:
+    rows = [QtyRow(k[0], k[1], truth.get(k, 0.0), pred.get(k, 0.0)) for k in sorted(set(truth) | set(pred))]
+    totals: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
+    for r in rows:
+        totals[r.unit][0] += r.truth
+        totals[r.unit][1] += r.predicted
+    return QtyScore(rows=rows, tolerance=tolerance, totals={u: (a, b) for u, (a, b) in totals.items()})
+
+
+# ---------------------------------------------------------------- reports
+
+def _pct(x: float) -> str:
+    return f"{100 * x:.1f}%"
+
+
+def tag_report_md(s: TagScore, title: str = "Tag extraction score", max_list: int = 50) -> str:
+    lines = [f"# {title}", "",
+             "| Class | In answer key | Found by tool | Correct | Precision | Recall | F1 |",
+             "| --- | ---: | ---: | ---: | ---: | ---: | ---: |"]
+    for c in list(s.by_class.values()) + [s.overall]:
+        lines.append(f"| {c.tag_class} | {c.truth} | {c.predicted} | {c.matched} | "
+                     f"{_pct(c.precision)} | {_pct(c.recall)} | {_pct(c.f1)} |")
+    lines += ["", "Precision = share of tags found by the tool that are real. "
+              "Recall = share of real tags the tool found.", ""]
+    if s.overall.missed:
+        lines += [f"## Missed ({len(s.overall.missed)})", "", ", ".join(s.overall.missed[:max_list])
+                  + (" ..." if len(s.overall.missed) > max_list else ""), ""]
+    if s.overall.extra:
+        lines += [f"## Extra, not in answer key ({len(s.overall.extra)})", "",
+                  ", ".join(s.overall.extra[:max_list]) + (" ..." if len(s.overall.extra) > max_list else ""), ""]
+    if s.class_mismatches:
+        lines += [f"## Found but wrong class ({len(s.class_mismatches)})", "",
+                  "| Tag | Answer key class | Tool class |", "| --- | --- | --- |"]
+        lines += [f"| {t} | {a} | {b} |" for t, a, b in s.class_mismatches[:max_list]]
+        lines.append("")
+    return "\n".join(lines)
+
+
+def qty_report_md(s: QtyScore, title: str = "Quantity score") -> str:
+    lines = [f"# {title}", "", f"Tolerance: plus or minus {_pct(s.tolerance)} per item.", "",
+             "| Unit | Answer key total | Tool total | Deviation |", "| --- | ---: | ---: | ---: |"]
+    for unit, (t, p) in sorted(s.totals.items()):
+        dev = (p - t) / t if t else 0.0
+        lines.append(f"| {unit} | {t:,.2f} | {p:,.2f} | {dev:+.1%} |")
+    lines += ["", f"Items within tolerance: {len(s.within())} of {len(s.rows)}.", ""]
+    under = s.under()
+    if under:
+        lines += [f"## Under-estimated items ({len(under)}): bid risk", "",
+                  "| Item | Unit | Answer key | Tool | Deviation |", "| --- | --- | ---: | ---: | ---: |"]
+        lines += [f"| {r.item_key} | {r.unit} | {r.truth:,.2f} | {r.predicted:,.2f} | {r.deviation:+.1%} |" for r in under]
+        lines.append("")
+    over = [r for r in s.outside() if r not in under]
+    if over:
+        lines += [f"## Over-estimated or missing from answer key ({len(over)})", "",
+                  "| Item | Unit | Answer key | Tool | Deviation |", "| --- | --- | ---: | ---: | ---: |"]
+        for r in over:
+            dev = f"{r.deviation:+.1%}" if r.deviation is not None else "not in key"
+            lines.append(f"| {r.item_key} | {r.unit} | {r.truth:,.2f} | {r.predicted:,.2f} | {dev} |")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def write_tag_detail_csv(s: TagScore, path: str | Path) -> None:
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["tag_number", "result"])
+        for t in s.overall.missed:
+            w.writerow([t, "missed"])
+        for t in s.overall.extra:
+            w.writerow([t, "extra"])
+        for t, a, b in s.class_mismatches:
+            w.writerow([t, f"class {a} -> {b}"])

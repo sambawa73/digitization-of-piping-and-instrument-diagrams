@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pidtool"
+version = "0.1.0"
+description = "Chemie-Tech drawing extraction and scoring toolkit (P&ID, plot plan)"
+requires-python = ">=3.11"
+# Licence rule: only MIT / BSD / Apache-2.0 dependencies. No AGPL (PyMuPDF, Ultralytics, pyDEXPI).
+dependencies = [
+    "pdfplumber==0.11.11",   # MIT
+    "pypdfium2==5.15.2",     # BSD-3 / Apache-2.0
+    "ezdxf==1.4.5",          # MIT
+    "shapely==2.2.0",        # BSD-3
+    "networkx==3.7",         # BSD-3
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",                # MIT
+    "reportlab",             # BSD, used only to generate test sheets
+]
+
+[project.scripts]
+pidtool = "pidtool.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["pidtool*"]
