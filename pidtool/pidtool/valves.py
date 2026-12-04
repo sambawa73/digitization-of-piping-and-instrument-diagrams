@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .model import ExtractionResult
+from .normalize import normalize_key
 from .score import tag_prefix
 
 # block name (lower case) -> body type; first match wins
@@ -114,6 +115,7 @@ class ValveTakeoff:
     unmapped: Counter                               # block -> count (not a valve as far as known)
     unclaimed_actuated: list[tuple[str, str]]       # document, tag (actuated tag with no body near)
     quality: dict = field(default_factory=dict)     # drawing-set quality signals, see quality_summary
+    references: list[tuple[str, str, str]] = field(default_factory=list)  # document, tag, why not counted
 
     def totals(self) -> list[tuple[str, int]]:
         c: Counter = Counter()
@@ -211,6 +213,8 @@ def valve_takeoff(results: list[ExtractionResult], cfg: ValveConfig | None = Non
     cfg = cfg or ValveConfig()
     type_map, learned, unmapped = build_type_map(results, cfg)
     rows, tag_only, unclaimed = [], [], []
+    with_symbol: set[str] = set()                   # tags matched to a drawn body on some sheet
+    pending: list[tuple[str, str, str]] = []        # tag-only candidates: document, item key, tag
     for res in results:
         H = res.text_height or 1.0
         r = cfg.radius_h * H
@@ -233,8 +237,9 @@ def valve_takeoff(results: list[ExtractionResult], cfg: ValveConfig | None = Non
             if i is None:
                 unclaimed.append((name(sh), tag))
                 key = f"{p} VALVE" if p in CONTROL else f"{p} VALVE (no body symbol found)"
-                tag_only.append((name(sh), key, 1))
+                pending.append((name(sh), key, tag))
                 continue
+            with_symbol.add(normalize_key(tag))
             taken.add(i)
             func[i] = p
         c: Counter = Counter()
@@ -254,10 +259,24 @@ def valve_takeoff(results: list[ExtractionResult], cfg: ValveConfig | None = Non
             same = [(i, bx, by) for i, bx, by in typed if type_map[res.symbols[i][0]][0].startswith(want.split()[0])]
             i, _ = _nearest(x, y, same, r)
             if i is None:
-                tag_only.append((name(sh), f"{want} (tag only, no symbol)", 1))
+                pending.append((name(sh), f"{want} (tag only, no symbol)", tag))
+            else:
+                with_symbol.add(normalize_key(tag))
+    # A tag with no symbol is counted once in the whole set, and not at all if a symbol carries it
+    # on another sheet: header and overview sheets list tags of valves drawn elsewhere.
+    references, counted = [], set()
+    for doc, key, tag in pending:
+        k = normalize_key(tag)
+        if k in with_symbol:
+            references.append((doc, tag, "drawn with a symbol on another sheet"))
+        elif k in counted:
+            references.append((doc, tag, "already counted from its tag on another sheet"))
+        else:
+            counted.add(k)
+            tag_only.append((doc, key, 1))
     rows, tag_only = _map_items(rows, cfg.item_map), _map_items(tag_only, cfg.item_map)
     return ValveTakeoff(rows, tag_only, type_map, learned, unmapped, unclaimed,
-                        quality=quality_summary(results, type_map))
+                        quality=quality_summary(results, type_map), references=references)
 
 
 def _map_items(rows, item_map: dict[str, str]):
@@ -353,6 +372,10 @@ def report_md(v: ValveTakeoff) -> str:
         L += ["", "## Blocks not treated as valves (top 25)", "", "| Block | Count |", "| --- | ---: |"]
         L += [f"| {b} | {n} |" for b, n in v.unmapped.most_common(25)]
         L.append("")
+    if v.references:
+        L += [f"## Tags not counted: the same valve is counted elsewhere ({len(v.references)})", "",
+              "| Document | Tag | Why |", "| --- | --- | --- |"]
+        L += [f"| {d} | {t} | {w} |" for d, t, w in v.references[:100]] + [""]
     if v.unclaimed_actuated:
         L += [f"## Actuated tags with no body symbol nearby ({len(v.unclaimed_actuated)})", "",
               ", ".join(t for _, t in v.unclaimed_actuated[:50]), ""]

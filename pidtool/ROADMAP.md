@@ -19,7 +19,7 @@ real project, and the report says how far to trust it. No manual checking steps 
 | 1.6 | OCR engine benchmark on real outline PDFs | Done on 10 sheets: RapidOCR v3 81.1 % recall, v6 74.9 %, Tesseract 33.3 %; v3 kept. All 94 PDFs: 69.0 % recall against 83.4 % for DXF |
 | 1.7 | Valve symbols in PDFs: symbol detector trained on DWG/PDF pairs from completed projects (the DWG labels the PDF) | Planned |
 | 1.8 | Split multi-sheet DXF files into sheets (frame and title block detection), `sheets` and `pick` commands | Done. First project: 43 files to 94 sheets, 43 superseded files to 232 sheets, all by frame; label fix for phrases in the title corner |
-| 1.10 | Legend sheet: type drawing symbols by shape against the legend; issue diff (tags and symbols added or removed) | Built; real legend test next |
+| 1.10 | Legend sheet: type drawing symbols by shape against the legend; issue diff (tags and symbols added or removed) | Done on first project: knife-gate block confirmed as the legend gate valve (gate 103 against 96); diff confirmed 7 sheets of the take-off follow issue 1. Ball and globe outlines not separable by shape: block name kept unless the match is exact |
 | 1.9 | Three more projects, chosen for difference: other consultant (CAD), older project, PDF-only tender | Waiting for project selection |
 
 Exit criteria for Phase 1, on at least three projects:

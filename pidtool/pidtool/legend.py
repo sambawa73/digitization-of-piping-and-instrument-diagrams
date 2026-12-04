@@ -26,6 +26,7 @@ from .conventions import clean_text
 
 N_POINTS = 160
 ACCEPT_DIST = 0.08        # mean nearest-point distance, unit box; below this the shapes match
+EXACT_DIST = 0.002        # same outline as the legend symbol (the drawing uses the legend's symbol)
 ACCEPT_MARGIN = 0.75      # best distance must be under 0.75 x the best of any other type
 TEXT_RIGHT_H = 25.0       # legend text is looked for up to 25 text heights right of the symbol
 TEXT_ROW_H = 1.2          # and within 1.2 text heights of the symbol's centre line
@@ -173,12 +174,20 @@ def match_blocks(legend_doc, drawing_docs, max_size_h: float = 20.0) -> list[Mat
         d, r = scored[0]
         other = next((dd for dd, rr in scored if rr.body_type != r.body_type), float("inf"))
         ok, why = True, ""
+        from .valves import type_from_name
+        named = type_from_name(name)
+        exact = d <= EXACT_DIST
         if not r.body_type:
             ok, why = False, f"matches a legend symbol that is not a valve ({r.text})"
         elif d > ACCEPT_DIST:
             ok, why = False, f"shape too different (distance {d:.3f})"
         elif d > ACCEPT_MARGIN * other:
-            ok, why = False, f"as close to a {next(rr.body_type for dd, rr in scored if rr.body_type != r.body_type)}"
+            rr = next(rr for dd, rr in scored if rr.body_type != r.body_type)
+            ok, why = False, f"almost as close to {rr.body_type or rr.text} ({other:.3f})"
+        elif named and named != r.body_type and not exact:
+            # e.g. ball and globe outlines differ only in fill; the block name is kept unless
+            # the drawing block is the legend's own symbol (an exact match)
+            ok, why = False, f"block name says {named}; shape match not exact"
         out.append(Match(name, n, r.body_type, r.block, r.text, round(d, 4),
                          round(other, 4) if other != float("inf") else -1.0, ok, why))
     return out

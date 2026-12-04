@@ -86,3 +86,50 @@ def test_diff(tmp_path, capsys):
     assert main(["diff", "--old", str(tmp_path / "old.json"), "--new", str(tmp_path / "new.json")]) == 0
     out = capsys.readouterr().out
     assert "Tags removed 1, added 1" in out and "NRV-200" in out and "HV-102" in out
+
+
+def test_name_kept_when_legend_match_not_exact(tmp_path):
+    leg = _legend(tmp_path)
+    doc = ezdxf.new()
+    b = doc.blocks.new("Vglobe")                       # ball-like outline, slightly different
+    _bowtie(b, ball=True)
+    b.add_line((-0.2, 0), (0.2, 0))
+    doc.modelspace().add_blockref("Vglobe", (0, 0))
+    m = {x.block: x for x in match_blocks(leg, [doc])}
+    assert not m["Vglobe"].accepted and "GLOBE" in m["Vglobe"].reason
+
+
+def test_reference_tags_not_double_counted(tmp_path):
+    from pidtool.valves import ValveConfig, valve_takeoff
+    doc = ezdxf.new()
+    _bowtie(doc.blocks.new("A$RV"))
+    msp = doc.modelspace()
+    msp.add_blockref("A$RV", (0, 0))
+    msp.add_text("TRV-101", dxfattribs={"insert": (-4, 4), "height": 2.5})
+    for i in range(20):
+        msp.add_text(f"NOTE {i}", dxfattribs={"insert": (500, 6 * i), "height": 2.5})
+    doc.saveas(tmp_path / "home.dxf")
+    ref = ezdxf.new()                                  # header sheet listing tags, no symbols
+    for i, t in enumerate(["TRV-101", "TRV-202", "TRV-202"]):
+        ref.modelspace().add_text(t, dxfattribs={"insert": (0, 40 * i), "height": 2.5})
+    ref.saveas(tmp_path / "hdr.dxf")
+    ref2 = ezdxf.new()
+    ref2.modelspace().add_text("TRV-202", dxfattribs={"insert": (0, 0), "height": 2.5})
+    ref2.saveas(tmp_path / "hdr2.dxf")
+    v = valve_takeoff([extract_dxf(tmp_path / f) for f in ("home.dxf", "hdr.dxf", "hdr2.dxf")],
+                      ValveConfig(symbol_types={"A$RV": "RELIEF VALVE"}))
+    tot = dict(v.totals())
+    assert tot["RELIEF VALVE"] == 1                                     # the drawn one
+    assert tot["RELIEF VALVE (tag only, no symbol)"] == 1               # TRV-202 once
+    assert {t for _, t, _ in v.references} == {"TRV-101", "TRV-202"}
+
+
+def test_diff_by_sheet(tmp_path, capsys):
+    for name, tags in [("old", ["NRV-100", "NRV-200"]), ("new", ["NRV-100"])]:
+        doc = ezdxf.new()
+        for i, t in enumerate(tags):
+            doc.modelspace().add_text(t, dxfattribs={"insert": (0, 10 * i), "height": 2.5})
+        doc.saveas(tmp_path / f"{name}.dxf")
+        extract_dxf(tmp_path / f"{name}.dxf").save(tmp_path / f"{name}.json")
+    assert main(["diff", "--by-sheet", "--old", str(tmp_path / "old.json"), "--new", str(tmp_path / "new.json")]) == 0
+    assert "Drawing numbers 2" in capsys.readouterr().out

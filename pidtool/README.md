@@ -103,7 +103,12 @@ legend text and distances.
 ## Changes between issues
 
 `pidtool diff --old old/*.json --new new/*.json [--prefix NRV HV]` lists tags removed and added
-and symbol counts changed. Use it to check which issue a take-off was counted from.
+and symbol counts changed; `--by-sheet` gives one row per drawing number, to see which sheets
+changed. Use it to check which issue a take-off was counted from.
+
+Valves known only from a tag are counted once in the whole set, and not at all when a symbol
+carries the same tag on another sheet (header and overview sheets list tags of valves drawn
+elsewhere). The report lists every tag left out and why.
 
 ## Several drawing sheets in one DXF
 

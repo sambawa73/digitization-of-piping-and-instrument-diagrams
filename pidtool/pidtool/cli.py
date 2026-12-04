@@ -213,7 +213,12 @@ def cmd_pick(a) -> int:
 
 def cmd_diff(a) -> int:
     from .diff import diff_md
-    md = diff_md([ExtractionResult.load(p) for p in a.old], [ExtractionResult.load(p) for p in a.new], a.prefix)
+    old, new = [ExtractionResult.load(p) for p in a.old], [ExtractionResult.load(p) for p in a.new]
+    if a.by_sheet:
+        from .diff import sheet_changes_md
+        md = sheet_changes_md(old, new)
+    else:
+        md = diff_md(old, new, a.prefix)
     if a.report:
         Path(a.report).write_text(md, encoding="utf-8")
     print(md)
@@ -374,6 +379,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--old", required=True, nargs="+", help="extraction JSON files, older issue")
     p.add_argument("--new", required=True, nargs="+", help="extraction JSON files, newer issue")
     p.add_argument("--prefix", nargs="*", help="only these tag prefixes, e.g. NRV HV")
+    p.add_argument("--by-sheet", action="store_true",
+                   help="one row per drawing number: which sheets changed between the two sets")
     p.add_argument("--report")
     p.set_defaults(fn=cmd_diff)
 
